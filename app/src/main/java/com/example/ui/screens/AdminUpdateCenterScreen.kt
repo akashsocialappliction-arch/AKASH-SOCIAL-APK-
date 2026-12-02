@@ -58,23 +58,38 @@ fun AdminUpdateCenterScreen(
     onDismissReport: (String) -> Unit,
     onResolveReport: (String, String) -> Unit,
     onToggleApprove: (String) -> Unit,
+    manifest: UpdateManifest = UpdateManifest(),
+    onSaveReleaseManifest: ((UpdateManifest) -> Result<Unit>)? = null,
+    sponsoredAdsRepository: com.example.ads.SponsoredAdsRepository? = null,
+    ownerAdsAuthState: OwnerBackendAuthState = OwnerBackendAuthState(),
+    adminAdCampaigns: List<SponsoredAdCampaign> = emptyList(),
+    isLoadingAdCampaigns: Boolean = false,
+    adAnalyticsReport: AdAnalyticsReport? = null,
+    isLoadingAdAnalytics: Boolean = false,
+    adAssetUploadState: AdAssetUploadState = AdAssetUploadState.Idle,
+    onSetupOrLoginOwnerAds: (String, Boolean) -> Unit = { _, _ -> },
+    onRefreshOwnerCampaigns: () -> Unit = {},
+    onSaveSponsoredAdCampaign: (CampaignDraftInput, (Result<SponsoredAdCampaign>) -> Unit) -> Unit = { _, _ -> },
+    onChangeSponsoredAdStatus: (String, String, (Result<SponsoredAdCampaign>) -> Unit) -> Unit = { _, _, _ -> },
+    onLoadSponsoredAdAnalytics: (String, AdAnalyticsRange, String, String) -> Unit = { _, _, _, _ -> },
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var passcodeInput by remember { mutableStateOf("") }
     var authError by remember { mutableStateOf(false) }
 
-    var selectedTab by remember { mutableStateOf("Users") } // Users, Growth, Posts, Live, Reports, Updates
+    var selectedTab by remember { mutableStateOf("Users") } // Users, Growth, Posts, Live, Reports, Ads, Updates
     var editingUser by remember { mutableStateOf<User?>(null) }
     var editingPost by remember { mutableStateOf<Post?>(null) }
 
     val tabs = listOf(
-        "Users" to "👥 Users",
-        "Growth" to "📈 Growth",
-        "Posts" to "🎬 Posts",
-        "Live" to "🔴 Live",
-        "Reports" to "🛡️ Reports",
-        "Updates" to "⚙️ Updates"
+        Triple("Users", "Users", Icons.Filled.Group),
+        Triple("Growth", "Growth", Icons.Filled.Insights),
+        Triple("Posts", "Posts", Icons.Filled.VideoLibrary),
+        Triple("Live", "Live", Icons.Filled.Podcasts),
+        Triple("Reports", "Reports", Icons.Filled.Shield),
+        Triple("Ads", "Ads", Icons.Filled.Campaign),
+        Triple("Updates", "Updates", Icons.Filled.Tune)
     )
 
     Column(
@@ -85,48 +100,49 @@ fun AdminUpdateCenterScreen(
         // Top Bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("admin_back_button")) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("admin_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Owner Control Panel",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            OwnerPremiumBadge(size = 12.dp, showLabel = false)
+                        }
                         Text(
-                            text = "Owner Control Panel",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        OwnerPremiumBadge(size = 12.dp, showLabel = false)
-                    }
-                    Text(
-                        text = "AKASH SOCIAL • Official Owner: Akash Singh Parihar",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (isAuthenticated) {
-                    IconButton(
-                        onClick = onLockSession,
-                        modifier = Modifier.testTag("admin_lock_session_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = "Lock Session",
-                            tint = StarPrimaryLight
+                            text = "AKASH SOCIAL • Official Owner: Akash Singh Parihar",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (isAuthenticated) {
+                        IconButton(
+                            onClick = onLockSession,
+                            modifier = Modifier.testTag("admin_lock_session_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Lock Session",
+                                tint = StarPrimaryLight
+                            )
+                        }
+                    }
                 }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
 
@@ -140,8 +156,8 @@ fun AdminUpdateCenterScreen(
             ) {
                 Card(
                     shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StarPrimary.copy(alpha = 0.5f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, StarPrimary.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -191,7 +207,7 @@ fun AdminUpdateCenterScreen(
                                 passcodeInput = it
                                 authError = false
                             },
-                            placeholder = { Text("Enter Owner PIN (e.g. 7869)", fontSize = 13.sp) },
+                            placeholder = { Text("Enter Owner PIN or Passkey", fontSize = 13.sp) },
                             visualTransformation = PasswordVisualTransformation(),
                             isError = authError,
                             modifier = Modifier
@@ -247,22 +263,36 @@ fun AdminUpdateCenterScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(tabs) { (key, label) ->
+            items(tabs) { (key, label, icon) ->
                 val isSelected = selectedTab == key
                 FilterChip(
                     selected = isSelected,
                     onClick = { selectedTab = key },
-                    label = { Text(label, fontSize = 12.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    },
+                    label = { Text(label, fontSize = 12.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = StarPrimary,
-                        selectedLabelColor = Color.White
+                        selectedLabelColor = Color.White,
+                        selectedLeadingIconColor = Color.White
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = isSelected,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                        borderWidth = 0.75.dp
                     ),
                     modifier = Modifier.testTag("admin_tab_$key")
                 )
             }
         }
 
-        Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
         LazyColumn(
             modifier = Modifier
@@ -357,8 +387,40 @@ fun AdminUpdateCenterScreen(
                     }
                 }
 
+                "Ads" -> {
+                    if (sponsoredAdsRepository != null) {
+                        item {
+                            OwnerSponsoredAdsPanel(
+                                currentUser = currentUser,
+                                authState = ownerAdsAuthState,
+                                campaigns = adminAdCampaigns,
+                                isLoadingCampaigns = isLoadingAdCampaigns,
+                                analyticsReport = adAnalyticsReport,
+                                isLoadingAnalytics = isLoadingAdAnalytics,
+                                uploadState = adAssetUploadState,
+                                sponsoredAdsRepository = sponsoredAdsRepository,
+                                onSetupOrLoginOwner = onSetupOrLoginOwnerAds,
+                                onRefreshCampaigns = onRefreshOwnerCampaigns,
+                                onSaveCampaign = onSaveSponsoredAdCampaign,
+                                onChangeCampaignStatus = onChangeSponsoredAdStatus,
+                                onLoadAnalytics = onLoadSponsoredAdAnalytics
+                            )
+                        }
+                    }
+                }
+
                 "Updates" -> {
+                    if (currentUser.isOwner || currentUser.id == "user_akash_dev") {
+                        item {
+                            OwnerReleaseControlsCard(
+                                manifest = manifest,
+                                onSave = onSaveReleaseManifest
+                            )
+                        }
+                    }
+
                     item {
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Continuous Improvement & Modular Updates Dashboard",
                             fontWeight = FontWeight.Bold,
@@ -429,10 +491,10 @@ fun UserModeratorCard(
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (isOwner) StarPrimary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+            0.75.dp,
+            if (isOwner) StarPrimary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -558,17 +620,26 @@ fun GrowthTelemetryOverviewCard(
 ) {
     Card(
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        border = androidx.compose.foundation.BorderStroke(1.dp, StarPrimaryLight.copy(alpha = 0.4f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, StarPrimaryLight.copy(alpha = 0.4f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "📊 Natural Organic Growth Telemetry",
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.BarChart,
+                    contentDescription = null,
+                    tint = ReachCyanGlow,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Natural Organic Growth Telemetry",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "All accounts start genuinely at zero. Values grow gradually through authentic community usage and creation.",
@@ -631,8 +702,8 @@ fun PostModeratorCard(
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -665,12 +736,27 @@ fun PostModeratorCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Text(
-                text = "❤️ ${post.likesCount} • 💬 ${post.commentsCount} • 🔁 ${post.sharesCount} • 🚀 ${post.reachCount} Reach",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = ReachCyanGlow
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(Icons.Filled.Favorite, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(13.dp))
+                    Text("${post.likesCount}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(Icons.Filled.ChatBubbleOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                    Text("${post.commentsCount}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(Icons.Filled.Repeat, contentDescription = null, tint = FriendEmeraldGlow, modifier = Modifier.size(13.dp))
+                    Text("${post.sharesCount}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(Icons.Filled.BarChart, contentDescription = null, tint = ReachCyanGlow, modifier = Modifier.size(13.dp))
+                    Text("${post.reachCount} Reach", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ReachCyanGlow)
+                }
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -738,8 +824,8 @@ fun LiveModeratorSection(
             liveStreams.forEach { stream ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.Red.copy(alpha = 0.5f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, Color.Red.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -753,7 +839,10 @@ fun LiveModeratorSection(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(stream.title, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
-                            Text("👁️ ${stream.viewerCount} Viewers", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ReachCyanGlow)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Filled.Visibility, contentDescription = null, tint = ReachCyanGlow, modifier = Modifier.size(14.dp))
+                                Text("${stream.viewerCount} Viewers", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ReachCyanGlow)
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
@@ -832,46 +921,85 @@ fun ReportsModeratorSection(
             reports.forEach { report ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.Red.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, Color.Red.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth().testTag("admin_report_card_${report.id}")
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(shape = RoundedCornerShape(6.dp), color = Color.Red.copy(alpha = 0.15f)) {
-                                Text(report.targetType, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.Red, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                Text(
+                                    text = report.targetType,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Red,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
                             }
                             Text(report.timestampText, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(text = "Target: ${report.targetTitle} (ID: ${report.targetId})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text(text = "Reason: ${report.reason}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(text = "Status: ${report.statusText}", fontSize = 11.sp, color = StarPrimaryLight)
+                        Text(text = "Target: ${report.targetTitle}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(text = "Target ID: ${report.targetId} • Author ID: ${report.targetAuthorId}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(text = "Category / Reason: ${report.reason}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = StarPrimaryLight)
+                        if (report.details.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Reporter Notes: \"${report.details}\"",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(text = "Status: ${report.statusText}", fontSize = 11.sp, color = ReachCyanGlow)
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             OutlinedButton(
                                 onClick = { onDismiss(report.id) },
                                 shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f)
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f).testTag("dismiss_report_${report.id}")
                             ) {
-                                Text("Dismiss", fontSize = 11.sp)
+                                Text("Dismiss", fontSize = 10.sp)
                             }
 
                             Button(
-                                onClick = { onResolve(report.id, "Action Taken") },
+                                onClick = { onResolve(report.id, "CONTENT_REMOVED") },
                                 shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = FriendEmerald),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f)
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1.2f).testTag("remove_content_report_${report.id}")
                             ) {
-                                Text("Resolve", fontSize = 11.sp)
+                                Text("Remove", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            Button(
+                                onClick = { onResolve(report.id, "USER_WARNED") },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f).testTag("warn_creator_report_${report.id}")
+                            ) {
+                                Text("Warn", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            Button(
+                                onClick = { onResolve(report.id, "USER_SUSPENDED") },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1.1f).testTag("suspend_user_report_${report.id}")
+                            ) {
+                                Text("Suspend", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -927,21 +1055,27 @@ fun EditUserStatsDialog(
                     onClick = onToggleVip,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (user.vipStarActive) "Revoke VIP Star Badge ⭐" else "Grant VIP Star Badge ⭐", fontSize = 12.sp)
+                    Icon(Icons.Filled.Star, contentDescription = null, tint = VipGold, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (user.vipStarActive) "Revoke VIP Star Badge" else "Grant VIP Star Badge", fontSize = 12.sp)
                 }
 
                 OutlinedButton(
                     onClick = onToggleVerified,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (user.isVerified) "Remove Verification Badge ✓" else "Grant Verification Badge ✓", fontSize = 12.sp)
+                    Icon(Icons.Filled.Verified, contentDescription = null, tint = ReachCyanGlow, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (user.isVerified) "Remove Verification Badge" else "Grant Verification Badge", fontSize = 12.sp)
                 }
 
                 OutlinedButton(
                     onClick = onToggleCreator,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (user.isCreator) "Toggle Creator: Active ✨" else "Toggle Creator: Standard", fontSize = 12.sp)
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = StarPrimaryLight, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (user.isCreator) "Toggle Creator: Active" else "Toggle Creator: Standard", fontSize = 12.sp)
                 }
 
                 if (!user.isOwner) {
@@ -949,7 +1083,9 @@ fun EditUserStatsDialog(
                         onClick = onToggleModerator,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (user.isModerator) "Revoke Moderator Permissions 🛡️" else "Grant Moderator Permissions 🛡️", fontSize = 12.sp)
+                        Icon(Icons.Filled.Shield, contentDescription = null, tint = FriendEmeraldGlow, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (user.isModerator) "Revoke Moderator Permissions" else "Grant Moderator Permissions", fontSize = 12.sp)
                     }
                 }
             }
@@ -1023,10 +1159,10 @@ fun AdminUpdateCard(
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (item.isApproved) FriendEmerald.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+            0.75.dp,
+            if (item.isApproved) FriendEmerald.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -1147,6 +1283,161 @@ fun AdminUpdateCard(
                         fontWeight = FontWeight.Bold
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun OwnerReleaseControlsCard(
+    manifest: UpdateManifest,
+    onSave: ((UpdateManifest) -> Result<Unit>)?
+) {
+    var versionName by remember(manifest) { mutableStateOf(manifest.latestVersionName) }
+    var versionCodeText by remember(manifest) { mutableStateOf(manifest.latestVersionCode.toString()) }
+    var minVersionCodeText by remember(manifest) { mutableStateOf(manifest.minSupportedVersionCode.toString()) }
+    var apkUrl by remember(manifest) { mutableStateOf(manifest.apkDownloadUrl) }
+    var releaseNotes by remember(manifest) { mutableStateOf(manifest.releaseNotes) }
+    var isMandatory by remember(manifest) { mutableStateOf(manifest.isMandatory) }
+    var updateEnabled by remember(manifest) { mutableStateOf(manifest.updateEnabled) }
+    var saveFeedback by remember { mutableStateOf<String?>(null) }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, StarPrimary.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("owner_release_controls_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Verified,
+                    contentDescription = null,
+                    tint = VipGold,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "Official Release & APK Manifest Controls",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Owner-only remote update configurations for direct APK distribution",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = versionName,
+                    onValueChange = { versionName = it },
+                    label = { Text("Version Name", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = versionCodeText,
+                    onValueChange = { versionCodeText = it.filter { char -> char.isDigit() } },
+                    label = { Text("Version Code", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = minVersionCodeText,
+                    onValueChange = { minVersionCodeText = it.filter { char -> char.isDigit() } },
+                    label = { Text("Min Code", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            OutlinedTextField(
+                value = apkUrl,
+                onValueChange = { apkUrl = it },
+                label = { Text("APK Download URL (HTTPS)", fontSize = 11.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = releaseNotes,
+                onValueChange = { releaseNotes = it },
+                label = { Text("Release Notes", fontSize = 11.sp) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(110.dp)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Mandatory Update (Force)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Disables Later option; requires update", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = isMandatory, onCheckedChange = { isMandatory = it })
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Update Checks Enabled", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("When off, app reports up-to-date", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = updateEnabled, onCheckedChange = { updateEnabled = it })
+            }
+
+            if (saveFeedback != null) {
+                Text(
+                    text = saveFeedback!!,
+                    fontSize = 11.sp,
+                    color = if (saveFeedback!!.startsWith("✓")) FriendEmerald else MaterialTheme.colorScheme.error
+                )
+            }
+
+            Button(
+                onClick = {
+                    val vCode = versionCodeText.toIntOrNull() ?: manifest.latestVersionCode
+                    val mCode = minVersionCodeText.toIntOrNull() ?: manifest.minSupportedVersionCode
+                    val newManifest = manifest.copy(
+                        latestVersionName = versionName.trim(),
+                        latestVersionCode = vCode,
+                        minSupportedVersionCode = mCode,
+                        apkDownloadUrl = apkUrl.trim(),
+                        releaseNotes = releaseNotes.trim(),
+                        isMandatory = isMandatory,
+                        updateEnabled = updateEnabled
+                    )
+                    val result = onSave?.invoke(newManifest)
+                    if (result?.isSuccess == true) {
+                        saveFeedback = "✓ Release manifest updated successfully for AKASH SOCIAL!"
+                    } else {
+                        saveFeedback = "Error: ${result?.exceptionOrNull()?.message ?: "Failed to update release manifest"}"
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = StarPrimary),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("save_release_manifest_button")
+            ) {
+                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Save & Publish Release Manifest", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
     }

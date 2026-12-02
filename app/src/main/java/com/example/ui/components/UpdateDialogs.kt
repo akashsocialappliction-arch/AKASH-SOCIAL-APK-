@@ -32,6 +32,8 @@ import com.example.ui.theme.*
 @Composable
 fun UpdateAvailableDialog(
     manifest: UpdateManifest,
+    currentVersionName: String = "1.0.0",
+    currentVersionCode: Int = 1,
     onDownload: (String) -> Unit,
     onLater: () -> Unit,
     onDismiss: () -> Unit
@@ -55,10 +57,10 @@ fun UpdateAvailableDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "Update Available 🚀",
+                    text = if (manifest.isMandatory) "Mandatory Update Required ⚠️" else "New AKASH SOCIAL Update Available 🚀",
                     fontWeight = FontWeight.Black,
-                    fontSize = 19.sp,
-                    color = MaterialTheme.colorScheme.onSurface
+                    fontSize = 18.sp,
+                    color = if (manifest.isMandatory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                 )
             }
         },
@@ -70,38 +72,64 @@ fun UpdateAvailableDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "A new version of AKASH SOCIAL is ready! Update now to enjoy the latest improvements, features, and bug fixes.",
+                    text = if (manifest.isMandatory)
+                        "A critical security or compatibility update is required. Please update now to continue using AKASH SOCIAL."
+                    else
+                        "A new version of AKASH SOCIAL is ready! Update now to enjoy the latest features, performance improvements, and bug fixes.",
                     fontSize = 13.5.sp,
                     lineHeight = 19.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // Version Badge Card
+                // Current vs Latest Version Card
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "Latest Version",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "v${manifest.latestVersionName} (Build ${manifest.latestVersionCode})",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = StarPrimaryLight
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Current Version",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "v$currentVersionName (Build $currentVersionCode)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Latest Version",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "v${manifest.latestVersionName} (Build ${manifest.latestVersionCode})",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = StarPrimaryLight
+                            )
+                        }
                     }
                 }
 
@@ -136,10 +164,10 @@ fun UpdateAvailableDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "⚠️ This is a required security update to ensure compatibility with modern Android features.",
+                            text = "⚠️ This update is mandatory to ensure backend compatibility and user data security. Previous releases are no longer supported.",
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(8.dp)
+                            modifier = Modifier.padding(10.dp)
                         )
                     }
                 }
@@ -157,7 +185,7 @@ fun UpdateAvailableDialog(
             ) {
                 Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Download Update", fontWeight = FontWeight.Bold)
+                Text("Update Now", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

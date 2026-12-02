@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: akash-social-signaling
+    runtime: python
+    plan: free
+    buildCommand: "echo 'No external build dependencies needed'"
+    startCommand: "python3 app/signaling_server.py"
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: 10000

@@ -1,42 +1,57 @@
 package com.example.ui.theme
 
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-// AKASH SOCIAL NAGOD — Brand Identity Tokens (Refined Indigo & Royal Accent)
+
+// AKASH SOCIAL NAGOD — Refined Brand Identity Tokens (Editorial Indigo & Cyan Accent)
 val StarPrimary = Color(0xFF4F46E5)          // Refined Indigo (600)
 val StarPrimaryVariant = Color(0xFF4338CA)   // Deep Indigo (700)
 val StarPrimaryLight = Color(0xFF6366F1)     // Modern Bright Indigo (500)
 
-// Official VIP Star & Creator Prestige (Metallic Gold)
-val VipGold = Color(0xFFF59E0B)              // Warm Amber Gold (500)
-val VipGoldDark = Color(0xFFD97706)          // Deep Gold Amber (600)
-val VipGoldLight = Color(0xFFFDE68A)         // Champagne Gold Light
+// Official VIP Star & Creator Prestige (Refined Warm Amber Gold)
+val VipGold = Color(0xFFEAB308)              // Clean Metallic Gold
+val VipGoldDark = Color(0xFFCA8A04)          // Deep Gold
+val VipGoldLight = Color(0xFFFEF08A)         // Soft Champagne Gold
+val GoldReward = VipGold                     // Reward gold alias
 
-// Reach & Verification (Clean Teal-Cyan)
+// Reach & Verification (Clean Editorial Teal-Cyan)
 val ReachCyan = Color(0xFF0891B2)            // Deep Cyan (600)
-val ReachCyanGlow = Color(0xFF06B6D4)        // Vibrant Cyan (500)
+val ReachCyanGlow = Color(0xFF22D3EE)        // Crisp Cyan (400)
 
 // Activity Streak & Highlights
 val StreakFlame = Color(0xFFEA580C)          // Deep Orange (600)
-val StreakFlameLight = Color(0xFFF97316)     // Vibrant Orange (500)
+val StreakFlameLight = Color(0xFFFB923C)     // Balanced Orange (400)
 
 // Mutual Friends Synergy
 val FriendEmerald = Color(0xFF059669)        // Professional Emerald (600)
 val FriendEmeraldGlow = Color(0xFF10B981)    // Emerald Glow (500)
 
-// Refined Production Dark Theme (OLED Friendly Slate / True Dark)
-val CosmicDarkBg = Color(0xFF090D16)         // Deep rich dark canvas
-val CosmicDarkSurface = Color(0xFF111827)    // Elevated surface (Gray 900)
-val CosmicDarkCard = Color(0xFF1A2234)       // Card container with subtle depth
-val CosmicDarkBorder = Color(0xFF263249)     // Precise subtle border (1dp)
-val CosmicDarkText = Color(0xFFF8FAFC)       // High contrast primary text
-val CosmicDarkTextMuted = Color(0xFF94A3B8)  // Accessible secondary text (Slate 400)
+// Refined Production Dark Theme (Editorial Obsidian / True OLED-friendly Slate)
+val CosmicDarkBg = Color(0xFF0B0F17)         // Deep Obsidian Canvas
+val CosmicDarkSurface = Color(0xFF111722)    // Elevated Surface
+val CosmicDarkCard = Color(0xFF182030)       // Layered Card Surface
+val CosmicDarkBorder = Color(0xFF263145)     // Crisp 1dp Hairline Border
+val CosmicDarkText = Color(0xFFF8FAFC)       // High-Contrast Primary Ink
+val CosmicDarkTextMuted = Color(0xFF94A3B8)  // Accessible Secondary Ink
 
-// Refined Production Light Theme (Clean Minimal Studio)
-val LightBg = Color(0xFFF8FAFC)              // Slate 50 background
-val LightSurface = Color(0xFFFFFFFF)         // Pure white surface
-val LightCard = Color(0xFFF1F5F9)            // Slate 100 card
-val LightBorder = Color(0xFFE2E8F0)          // Slate 200 hairline border
-val LightText = Color(0xFF0F172A)            // Slate 900 high contrast
-val LightTextMuted = Color(0xFF64748B)       // Slate 500 secondary text
+// Refined Production Light Theme (Clean Daylight Studio)
+val LightBg = Color(0xFFFAFAFC)              // Crisp Neutral Canvas
+val LightSurface = Color(0xFFFFFFFF)         // Pure Elevated White
+val LightCard = Color(0xFFF3F6FA)            // Subtle Tinted Card
+val LightBorder = Color(0xFFE2E8F0)          // Crisp Hairline Border
+val LightText = Color(0xFF0F172A)            // High-Contrast Ink
+val LightTextMuted = Color(0xFF64748B)       // Balanced Secondary Ink
+
+// Refined Subtle Gradients
+val AkashAiGradient = Brush.linearGradient(
+    listOf(StarPrimary, ReachCyan)
+)
+val AkashVipGradient = Brush.linearGradient(
+    listOf(VipGoldDark, VipGold)
+)
+val AkashFireGradient = Brush.linearGradient(
+    listOf(StreakFlame, Color(0xFFE11D48))
+)
+
 

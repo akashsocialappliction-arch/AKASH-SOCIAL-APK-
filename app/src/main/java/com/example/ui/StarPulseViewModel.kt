@@ -1,8 +1,10 @@
 package com.example.ui
 
+import android.app.Application
 import android.content.Context
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.net.Uri
 import com.example.data.StarPulseRepository
 import com.example.model.*
 import kotlinx.coroutines.delay
@@ -13,15 +15,35 @@ import kotlinx.coroutines.launch
 
 enum class MainTab {
     HOME,
-    DISCOVER,
+    REELS,
     CREATE,
+    DISCOVER,
     TASKS,
     PROFILE
 }
 
+data class SafetyReportTarget(
+    val type: String, // "PROFILE", "POST", "REEL", "COMMENT", "MESSAGE"
+    val id: String,
+    val title: String = "",
+    val authorId: String = ""
+)
+
 class StarPulseViewModel(
-    val repository: StarPulseRepository = StarPulseRepository()
-) : ViewModel() {
+    application: Application
+) : AndroidViewModel(application) {
+
+    val repository: StarPulseRepository = StarPulseRepository.getInstance(application)
+
+    constructor() : this(
+        (StarPulseRepository.getAppContext() as? Application)
+            ?: throw IllegalStateException("AkashApplication context not initialized")
+    )
+
+    constructor(repository: StarPulseRepository) : this(
+        (StarPulseRepository.getAppContext() as? Application)
+            ?: throw IllegalStateException("AkashApplication context not initialized")
+    )
 
     // Shimmer / Skeleton Loading States for Feed and Profile
     private val _isFeedLoading = MutableStateFlow(true)
@@ -42,7 +64,7 @@ class StarPulseViewModel(
     init {
         // Initial simulated network fetch with smooth perceived skeleton shimmer
         viewModelScope.launch {
-            delay(650)
+            delay(120)
             _isFeedLoading.value = false
         }
     }
@@ -57,6 +79,12 @@ class StarPulseViewModel(
 
     private val _activeChatUserId = MutableStateFlow<String?>(null)
     val activeChatUserId: StateFlow<String?> = _activeChatUserId.asStateFlow()
+
+    private val _activeGroupId = MutableStateFlow<String?>(null)
+    val activeGroupId: StateFlow<String?> = _activeGroupId.asStateFlow()
+
+    val groupChats = repository.groupChats
+    val groupChatMessages = repository.groupChatMessages
 
     private val _isViewingConversations = MutableStateFlow(false)
     val isViewingConversations: StateFlow<Boolean> = _isViewingConversations.asStateFlow()
@@ -79,13 +107,27 @@ class StarPulseViewModel(
     private val _spotlightFilter = MutableStateFlow<SpotlightMetric?>(null)
     val spotlightFilter: StateFlow<SpotlightMetric?> = _spotlightFilter.asStateFlow()
 
-    // Safety and Reporting
-    private val _reportingTarget = MutableStateFlow<Pair<String, String>?>(null) // (Type: "USER" or "POST", id)
-    val reportingTarget: StateFlow<Pair<String, String>?> = _reportingTarget.asStateFlow()
+    // Safety, Privacy and Reporting (Sections 1, 2, 3)
+    private val _reportingTarget = MutableStateFlow<SafetyReportTarget?>(null)
+    val reportingTarget: StateFlow<SafetyReportTarget?> = _reportingTarget.asStateFlow()
+
+    val blockedUserIds = repository.blockedUserIds
+    val restrictedUserIds = repository.restrictedUserIds
+    val mutedUserIds = repository.mutedUserIds
+    val privacySettings = repository.privacySettings
+
+    private val _reportConfirmationMessage = MutableStateFlow<String?>(null)
+    val reportConfirmationMessage: StateFlow<String?> = _reportConfirmationMessage.asStateFlow()
+
+    private val _reportErrorMessage = MutableStateFlow<String?>(null)
+    val reportErrorMessage: StateFlow<String?> = _reportErrorMessage.asStateFlow()
 
     // Onboarding & Flow Control (Requirement 3, 5, 6)
     private val _isOnboardingActive = MutableStateFlow(!repository.hasCompletedOnboarding())
     val isOnboardingActive: StateFlow<Boolean> = _isOnboardingActive.asStateFlow()
+
+    private val _isFirstTimeTourVisible = MutableStateFlow(false)
+    val isFirstTimeTourVisible: StateFlow<Boolean> = _isFirstTimeTourVisible.asStateFlow()
 
     private val _isViewingCategories = MutableStateFlow(false)
     val isViewingCategories: StateFlow<Boolean> = _isViewingCategories.asStateFlow()
@@ -97,7 +139,36 @@ class StarPulseViewModel(
     // --- Feature 1: Music & Audio Library ---
     val musicRepository = com.example.data.MusicAudioRepository()
     val audioTracks = musicRepository.tracks
+    val localAudioTracks = musicRepository.localTracks
+    val spotifyAudioTracks = musicRepository.spotifyTracks
     val playingAudioId = musicRepository.playingTrackId
+    val currentPlayingTrack = musicRepository.currentTrack
+    val isPlayingAudio = musicRepository.isPlaying
+    val currentAudioPositionMs = musicRepository.currentPositionMs
+    val audioDurationMs = musicRepository.durationMs
+    val audioVolume = musicRepository.volume
+    val isAudioMuted = musicRepository.isMuted
+    val audioTrimStartMs = musicRepository.trimStartMs
+    val audioTrimEndMs = musicRepository.trimEndMs
+    val activeAudioEffect = musicRepository.activeAudioEffect
+    val audioPlaybackError = musicRepository.playbackError
+
+    val videoRepository = com.example.media.VideoMediaRepository(application)
+    val importedVideo = videoRepository.importedVideo
+    val videoUploadState = videoRepository.uploadState
+
+    val sponsoredAdsRepository = com.example.ads.SponsoredAdsRepository(application)
+    val ownerAdsAuthState = sponsoredAdsRepository.ownerAuthState
+    val adminAdCampaigns = sponsoredAdsRepository.adminCampaigns
+    val isLoadingAdCampaigns = sponsoredAdsRepository.isLoadingCampaigns
+    val adAnalyticsReport = sponsoredAdsRepository.analyticsReport
+    val isLoadingAdAnalytics = sponsoredAdsRepository.isLoadingAnalytics
+    val eligibleSponsoredAd = sponsoredAdsRepository.eligibleAdResult
+    val isLoadingEligibleAd = sponsoredAdsRepository.isLoadingEligibleAd
+    val adRewardWallet = sponsoredAdsRepository.adWallet
+    val adRewardTransactions = sponsoredAdsRepository.adTransactions
+    val adAssetUploadState = sponsoredAdsRepository.assetUploadState
+    val sponsoredAdsError = sponsoredAdsRepository.lastError
 
     private val _selectedAudioForPost = MutableStateFlow<AudioTrack?>(null)
     val selectedAudioForPost: StateFlow<AudioTrack?> = _selectedAudioForPost.asStateFlow()
@@ -111,6 +182,12 @@ class StarPulseViewModel(
     private val _isAiHelpOpen = MutableStateFlow(false)
     val isAiHelpOpen: StateFlow<Boolean> = _isAiHelpOpen.asStateFlow()
 
+    private val _isAiMaximized = MutableStateFlow(false)
+    val isAiMaximized: StateFlow<Boolean> = _isAiMaximized.asStateFlow()
+
+    private val _isGroundingEnabled = MutableStateFlow(true)
+    val isGroundingEnabled: StateFlow<Boolean> = _isGroundingEnabled.asStateFlow()
+
     private val _isAiThinking = MutableStateFlow(false)
     val isAiThinking: StateFlow<Boolean> = _isAiThinking.asStateFlow()
 
@@ -118,13 +195,15 @@ class StarPulseViewModel(
         listOf(
             AiChatMessage(
                 id = "ai_welcome",
-                text = "✨ Hello! I'm your **AKASH SOCIAL NAGOD AI Assistant**.\n\nI can help you understand:\n• **Fans & Friends** system\n• Earning & renewing the **VIP Star**\n• Keeping your **Activity Streaks** ablaze\n• Hitting the **1,000+ Reach** milestone\n• Music licensing & creator audio tools\n\nHow can I help you level up your creator journey today?",
+                text = "✨ Namaste & Welcome! I am **AKASH AI — Your Smart AI Companion**.\n\nI am here to help you with:\n• 🌐 **General Knowledge & Live Facts** (Google Search grounding)\n• 📖 **Homework, Math, Science & Step-by-Step Coding**\n• ✍️ **Reels Captions, Story Scripts, Summaries & Translations**\n• 🤝 **AKASH SOCIAL Creator Guidance (Fans, Friends, Streaks, VIP Star)**\n\nAsk me anything in English, Hindi, or Hinglish!",
                 isUser = false,
                 timestampText = "Just now"
             )
         )
     )
     val aiChatMessages: StateFlow<List<AiChatMessage>> = _aiChatMessages.asStateFlow()
+    private val userAiChatMap = mutableMapOf<String, List<AiChatMessage>>()
+    private var lastActiveAiUserId: String = repository.currentUser.value.id
 
     // Expose repository state flows
     val currentUser = repository.currentUser
@@ -133,6 +212,7 @@ class StarPulseViewModel(
     val tasks = repository.tasks
     val achievements = repository.achievements
     val notifications = repository.notifications
+    val notificationPreferences = repository.notificationPreferences
     val conversations = repository.conversations
     val activeChatMessages = repository.activeChatMessages
     val activeCall = repository.activeCall
@@ -141,6 +221,21 @@ class StarPulseViewModel(
     val spotlights = repository.spotlights
     val reports = repository.reports
     val isModeratorAuthenticated = repository.isModeratorAuthenticated
+    val dailyProgressHistory = repository.dailyProgressHistory
+    val socialNotes = repository.socialNotes
+    val stories = repository.stories
+
+    private val _isStoryStudioOpen = MutableStateFlow(false)
+    val isStoryStudioOpen: StateFlow<Boolean> = _isStoryStudioOpen.asStateFlow()
+
+    private val _activeStoryViewItem = MutableStateFlow<Post?>(null)
+    val activeStoryViewItem: StateFlow<Post?> = _activeStoryViewItem.asStateFlow()
+
+    private val _isCreateNoteDialogOpen = MutableStateFlow(false)
+    val isCreateNoteDialogOpen: StateFlow<Boolean> = _isCreateNoteDialogOpen.asStateFlow()
+
+    private val _selectedNoteForDetail = MutableStateFlow<SocialNote?>(null)
+    val selectedNoteForDetail: StateFlow<SocialNote?> = _selectedNoteForDetail.asStateFlow()
 
     // --- Automatic Update Checker & Manifest (Section 6) ---
     val updateCheckResult: StateFlow<UpdateCheckResult?> = repository.updateCheckResult
@@ -156,17 +251,66 @@ class StarPulseViewModel(
     private val _isAppSettingsOpen = MutableStateFlow(false)
     val isAppSettingsOpen: StateFlow<Boolean> = _isAppSettingsOpen.asStateFlow()
 
+    // --- Unified Search & Explore State (Prompt 7) ---
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchResults = MutableStateFlow(SearchResults())
+    val searchResults: StateFlow<SearchResults> = _searchResults.asStateFlow()
+
+    private val _isSearching = MutableStateFlow(false)
+    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+
+    private val _selectedExploreCategory = MutableStateFlow("All")
+    val selectedExploreCategory: StateFlow<String> = _selectedExploreCategory.asStateFlow()
+
+    private val _selectedExploreFilter = MutableStateFlow(ExploreFilterMode.FOR_YOU)
+    val selectedExploreFilter: StateFlow<ExploreFilterMode> = _selectedExploreFilter.asStateFlow()
+
+    private val _activeDetailPostId = MutableStateFlow<String?>(null)
+    val activeDetailPostId: StateFlow<String?> = _activeDetailPostId.asStateFlow()
+
     init {
+        // User Privacy Isolation for AKASH AI Conversations (Prompt 11)
+        viewModelScope.launch {
+            repository.currentUser.collect { user ->
+                if (user.id != lastActiveAiUserId) {
+                    userAiChatMap[lastActiveAiUserId] = _aiChatMessages.value
+                    val userHistory = userAiChatMap[user.id]
+                    if (userHistory != null) {
+                        _aiChatMessages.value = userHistory
+                    } else {
+                        val firstName = user.name.split(" ").firstOrNull() ?: "Creator"
+                        val welcomeMsg = listOf(
+                            AiChatMessage(
+                                id = "ai_welcome_${user.id}",
+                                text = "✨ Namaste $firstName! I am **AKASH AI — Your Smart AI Companion**.\n\nI am here to help you with:\n• 🌐 **General Knowledge & Live Facts** (Google Search grounding)\n• 📖 **Homework, Math, Science & Step-by-Step Coding**\n• ✍️ **Reels Captions, Story Scripts, Summaries & Translations**\n• 🤝 **AKASH SOCIAL Creator Guidance (Fans, Friends, Streaks, VIP Star)**\n\nAsk me anything in English, Hindi, or Hinglish!",
+                                isUser = false,
+                                timestampText = "Just now"
+                            )
+                        )
+                        _aiChatMessages.value = welcomeMsg
+                        userAiChatMap[user.id] = welcomeMsg
+                    }
+                    lastActiveAiUserId = user.id
+                }
+            }
+        }
+
         // Automatic Feed shimmer resolution after initial load
         viewModelScope.launch {
             delay(900)
             _isFeedLoading.value = false
         }
 
-        // Automatic version check on app start (Section 6)
+        // Automatic version check on app start and periodic background check while active (Section 10)
         viewModelScope.launch {
             delay(2000)
             repository.checkForUpdates(manualCheck = false)
+            while (true) {
+                delay(30 * 60 * 1000L) // Check every 30 minutes in background without slowing the app
+                repository.checkForUpdates(manualCheck = false)
+            }
         }
 
         // Occasional Community Activity pulses (Section 8)
@@ -207,15 +351,28 @@ class StarPulseViewModel(
     fun openChatWith(userId: String) {
         _activeChatUserId.value = userId
         _isViewingConversations.value = true
+        repository.markConversationAsRead(userId)
     }
 
     fun closeChat() {
         _activeChatUserId.value = null
     }
 
+    fun openGroupChat(groupId: String) {
+        _activeGroupId.value = groupId
+        _isViewingConversations.value = true
+        repository.markGroupAsRead(groupId)
+    }
+
+    fun closeGroupChat() {
+        _activeGroupId.value = null
+    }
+
     fun openLiveStream(streamId: String) {
         _activeLiveStreamId.value = streamId
     }
+
+    fun getLiveStream(streamId: String) = repository.getLiveStream(streamId)
 
     fun closeLiveStream() {
         _activeLiveStreamId.value = null
@@ -258,8 +415,8 @@ class StarPulseViewModel(
         _spotlightFilter.value = metric
     }
 
-    fun promptReport(type: String, id: String) {
-        _reportingTarget.value = type to id
+    fun promptReport(type: String, id: String, title: String = "", authorId: String = "") {
+        _reportingTarget.value = SafetyReportTarget(type, id, title, authorId)
     }
 
     fun dismissReport() {
@@ -277,11 +434,68 @@ class StarPulseViewModel(
         hashtags: List<String>,
         mentions: List<String>,
         mediaRes: Int? = null,
-        durationSeconds: Int = 0
+        durationSeconds: Int = 0,
+        mediaUri: String? = null,
+        thumbnailUri: String? = null,
+        videoCropAspect: String? = null,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L
     ) {
         val audio = _selectedAudioForPost.value
-        repository.createPost(type, caption, hashtags, mentions, mediaRes, durationSeconds, audio)
+        val activeImported = videoRepository.importedVideo.value
+        val finalMediaUri = mediaUri ?: activeImported?.remoteMediaUrl ?: activeImported?.localUri
+        val finalThumbUri = thumbnailUri ?: activeImported?.remoteThumbnailUrl ?: activeImported?.selectedThumbnailPath
+        val finalCrop = videoCropAspect ?: activeImported?.cropAspect?.name
+        val finalTrimStart = if (trimStartMs > 0L) trimStartMs else (activeImported?.trimStartMs ?: 0L)
+        val finalTrimEnd = if (trimEndMs > 0L) trimEndMs else (activeImported?.trimEndMs ?: 0L)
+        val finalDuration = if (durationSeconds > 0) durationSeconds else {
+            activeImported?.let { ((it.trimEndMs - it.trimStartMs).coerceAtLeast(1000L) / 1000L).toInt() } ?: 0
+        }
+
+        repository.createPost(
+            type = type,
+            caption = caption,
+            hashtags = hashtags,
+            mentions = mentions,
+            mediaRes = mediaRes,
+            durationSeconds = finalDuration,
+            audioTrack = audio,
+            mediaUri = finalMediaUri,
+            thumbnailUri = finalThumbUri,
+            videoCropAspect = finalCrop,
+            trimStartMs = finalTrimStart,
+            trimEndMs = finalTrimEnd
+        )
         _selectedAudioForPost.value = null
+        videoRepository.clearImportedVideo()
+        _currentTab.value = MainTab.HOME
+    }
+
+    fun saveDraft(
+        type: PostType,
+        caption: String,
+        hashtags: List<String>,
+        mentions: List<String>,
+        mediaRes: Int? = null,
+        durationSeconds: Int = 0,
+        mediaUri: String? = null
+    ) {
+        val audio = _selectedAudioForPost.value
+        val activeImported = videoRepository.importedVideo.value
+        val draft = com.example.model.DraftPost(
+            id = "draft_${System.currentTimeMillis()}",
+            authorId = currentUser.value.id,
+            type = type,
+            caption = caption,
+            hashtags = hashtags,
+            mentions = mentions,
+            mediaUri = mediaUri ?: activeImported?.remoteMediaUrl ?: activeImported?.localUri,
+            audioTrack = audio,
+            savedAtText = "Saved Just Now"
+        )
+        repository.saveDraft(draft)
+        _selectedAudioForPost.value = null
+        videoRepository.clearImportedVideo()
         _currentTab.value = MainTab.HOME
     }
 
@@ -289,13 +503,61 @@ class StarPulseViewModel(
     fun claimAchievementReward(achId: String) = repository.claimAchievementReward(achId)
     fun claimLaunchVipStar() = repository.claimLaunchVipStar()
     fun renewVipStar() = repository.renewVipStar()
+    fun activatePaidPremium(durationDays: Int = 30) = repository.activatePaidPremium(durationDays)
 
-    fun sendMessage(partnerId: String, text: String, sharedPostId: String? = null) =
-        repository.sendMessage(partnerId, text, sharedPostId)
+    fun toggleBadgeVisibility(badgeId: String, isVisible: Boolean) {
+        val currentHidden = currentUser.value.hiddenBadgeIds.toMutableList()
+        if (isVisible) {
+            currentHidden.remove(badgeId)
+        } else {
+            if (badgeId !in currentHidden) {
+                currentHidden.add(badgeId)
+            }
+        }
+        repository.updateBadgeVisibility(currentHidden)
+    }
+
+    fun getUserById(userId: String): User? = repository.getUserById(userId)
+
+    fun searchUsers(query: String): List<User> = repository.searchUsers(query)
+
+    fun sendMessage(
+        partnerId: String,
+        text: String,
+        sharedPostId: String? = null,
+        mediaUrl: String? = null,
+        mediaType: String? = null
+    ) = repository.sendMessage(partnerId, text, sharedPostId, mediaUrl, mediaType)
+
+    fun markConversationAsRead(partnerId: String) =
+        repository.markConversationAsRead(partnerId)
+
+    fun retryFailedMessage(partnerId: String, messageId: String) =
+        repository.retryFailedMessage(partnerId, messageId)
+
+    fun createGroupChat(name: String, description: String = "", iconEmoji: String = "👥", memberIds: List<String> = emptyList()) =
+        repository.createGroupChat(name, description, iconEmoji, memberIds)
+
+    fun sendGroupMessage(groupId: String, text: String) =
+        repository.sendGroupMessage(groupId, text)
+
+    fun addGroupMember(groupId: String, targetUserId: String) =
+        repository.addGroupMember(groupId, targetUserId)
+
+    fun removeGroupMember(groupId: String, targetUserId: String) =
+        repository.removeGroupMember(groupId, targetUserId)
+
+    fun leaveGroup(groupId: String) =
+        repository.leaveGroup(groupId)
+
+    fun getGroupMessages(groupId: String) =
+        repository.getGroupMessages(groupId)
 
     fun startCall(partner: User, type: CallType) = repository.startCall(partner, type)
     fun answerCall() = repository.answerCall()
+    fun declineCall() = repository.declineCall()
     fun endCall() = repository.endCall()
+    fun setCallPermissionDenied(permission: String) = repository.setCallPermissionDenied(permission)
     fun toggleMute() = repository.toggleMute()
     fun toggleSpeaker() = repository.toggleSpeaker()
     fun toggleCamera() = repository.toggleCamera()
@@ -320,8 +582,26 @@ class StarPulseViewModel(
     fun toggleLiveChatMute(streamId: String) = repository.toggleLiveChatMute(streamId)
 
     // Moderator & Owner Dashboard Controls & Security
-    fun authenticateModerator(passcode: String): Boolean = repository.authenticateModerator(passcode)
-    fun lockModeratorSession() = repository.lockModeratorSession()
+    fun authenticateModerator(passcode: String): Boolean {
+        val ok = repository.authenticateModerator(passcode)
+        if (ok && repository.isOwnerAccount()) {
+            viewModelScope.launch {
+                val statusRes = sponsoredAdsRepository.refreshOwnerAuthStatus().getOrNull()
+                if (statusRes?.requiresSetup == true) {
+                    sponsoredAdsRepository.setupOwnerPasskey(currentUser.value.id, passcode)
+                } else {
+                    sponsoredAdsRepository.loginOwnerPasskey(currentUser.value.id, passcode)
+                }
+                sponsoredAdsRepository.refreshAdminCampaigns(currentUser.value.id)
+            }
+        }
+        return ok
+    }
+
+    fun lockModeratorSession() {
+        repository.lockModeratorSession()
+        sponsoredAdsRepository.lockOwnerSession()
+    }
     fun updateUserStats(
         userId: String,
         fans: Int?,
@@ -337,8 +617,114 @@ class StarPulseViewModel(
     fun toggleUserCreator(userId: String) = repository.toggleUserCreator(userId)
     fun toggleUserModerator(userId: String) = repository.toggleUserModerator(userId)
     fun toggleUserVerification(userId: String) = repository.toggleUserVerification(userId)
-    fun updateUserProfile(name: String, username: String, bio: String, avatarUri: String? = null) =
-        repository.updateUserProfile(name, username, bio, avatarUri)
+    val partnerTypingMap: StateFlow<Map<String, Boolean>> = repository.partnerTypingMap
+
+    fun sendTypingStatus(partnerId: String, isTyping: Boolean) {
+        repository.sendTypingStatus(partnerId, isTyping)
+    }
+
+    fun syncPartnerTyping(partnerId: String) {
+        repository.syncPartnerTyping(partnerId)
+    }
+
+    fun updateUserProfile(
+        name: String,
+        username: String,
+        bio: String,
+        avatarUri: String? = null,
+        removeAvatar: Boolean = false,
+        socialLinks: SocialLinksAndContact? = null,
+        favouriteSong: AudioTrack? = null,
+        removeFavouriteSong: Boolean = false
+    ) = repository.updateUserProfile(name, username, bio, avatarUri, removeAvatar, socialLinks, favouriteSong, removeFavouriteSong)
+
+    fun setFavouriteSong(track: AudioTrack) = repository.setFavouriteSong(track)
+    fun removeFavouriteSong() = repository.removeFavouriteSong()
+
+    fun openStoryStudio() {
+        _isStoryStudioOpen.value = true
+    }
+
+    fun closeStoryStudio() {
+        _isStoryStudioOpen.value = false
+    }
+
+    fun openStoryViewer(story: Post) {
+        _activeStoryViewItem.value = story
+        repository.recordStoryView(story.id)
+    }
+
+    fun closeStoryViewer() {
+        _activeStoryViewItem.value = null
+    }
+
+    fun openCreateNoteDialog() {
+        _isCreateNoteDialogOpen.value = true
+    }
+
+    fun closeCreateNoteDialog() {
+        _isCreateNoteDialogOpen.value = false
+    }
+
+    fun openNoteDetail(note: SocialNote) {
+        _selectedNoteForDetail.value = note
+    }
+
+    fun closeNoteDetail() {
+        _selectedNoteForDetail.value = null
+    }
+
+    fun publishNote(text: String, musicTrack: AudioTrack? = null, audience: NoteAudience = NoteAudience.FANS_FRIENDS): Result<SocialNote> {
+        val res = repository.publishNote(text, musicTrack, audience)
+        if (res.isSuccess) {
+            _isCreateNoteDialogOpen.value = false
+        }
+        return res
+    }
+
+    fun deleteNote(noteId: String) {
+        repository.deleteNote(noteId)
+        if (_selectedNoteForDetail.value?.id == noteId) {
+            _selectedNoteForDetail.value = null
+        }
+    }
+
+    fun createStory(
+        caption: String,
+        mediaUri: String? = null,
+        mediaRes: Int? = null,
+        durationSeconds: Int = 15,
+        audioTrack: AudioTrack? = null,
+        audience: StoryAudience = StoryAudience.FANS_FRIENDS,
+        textOverlays: List<StoryTextOverlay> = emptyList(),
+        musicVolume: Float = 1.0f,
+        originalAudioVolume: Float = 1.0f,
+        isOriginalMuted: Boolean = false
+    ): Post {
+        val s = repository.createStory(
+            caption = caption,
+            mediaUri = mediaUri,
+            mediaRes = mediaRes,
+            durationSeconds = durationSeconds,
+            audioTrack = audioTrack,
+            audience = audience,
+            textOverlays = textOverlays,
+            musicVolume = musicVolume,
+            originalAudioVolume = originalAudioVolume,
+            isOriginalMuted = isOriginalMuted
+        )
+        _isStoryStudioOpen.value = false
+        return s
+    }
+
+    fun deleteStory(storyId: String) {
+        repository.deleteStory(storyId)
+        if (_activeStoryViewItem.value?.id == storyId) {
+            _activeStoryViewItem.value = null
+        }
+    }
+
+    fun recordStoryView(storyId: String) = repository.recordStoryView(storyId)
     fun toggleUserBlock(userId: String) = repository.toggleUserBlock(userId)
     fun resetUserData(userId: String) = repository.resetUserData(userId)
     fun deletePost(postId: String) = repository.deletePost(postId)
@@ -355,14 +741,41 @@ class StarPulseViewModel(
 
     fun toggleApproveAdminUpdate(updateId: String) = repository.toggleApproveAdminUpdate(updateId)
     fun blockUser(userId: String) = repository.blockUser(userId)
-    fun reportTarget(reason: String) {
+    fun unblockUser(userId: String) = repository.unblockUser(userId)
+    fun muteUser(userId: String) = repository.muteUser(userId)
+    fun unmuteUser(userId: String) = repository.unmuteUser(userId)
+    fun restrictUser(userId: String) = repository.restrictUser(userId)
+    fun unrestrictUser(userId: String) = repository.unrestrictUser(userId)
+    fun updatePrivacySettings(settings: UserPrivacySettings) = repository.updatePrivacySettings(settings)
+
+    fun submitReport(reason: String, details: String = "") {
         val target = _reportingTarget.value ?: return
-        if (target.first == "USER") {
-            repository.reportUser(target.second, reason)
-        } else {
-            repository.reportPost(target.second, reason)
+        val res = when (target.type.uppercase()) {
+            "PROFILE", "USER" -> repository.reportUser(target.id, reason, details)
+            "POST" -> repository.reportPost(target.id, reason, details)
+            "REEL" -> repository.reportReel(target.id, reason, details)
+            "COMMENT" -> repository.reportComment(target.id, target.title, reason, details, target.authorId)
+            "MESSAGE" -> repository.reportMessage(target.id, target.title, reason, details, target.authorId)
+            else -> repository.reportTarget(target.type, target.id, target.title, reason, details, target.authorId)
         }
         _reportingTarget.value = null
+        if (res.isSuccess) {
+            _reportConfirmationMessage.value = res.getOrNull() ?: "Report submitted successfully."
+        } else {
+            _reportErrorMessage.value = res.exceptionOrNull()?.message ?: "Unable to submit report."
+        }
+    }
+
+    fun reportTarget(reason: String) {
+        submitReport(reason, "")
+    }
+
+    fun clearReportConfirmation() {
+        _reportConfirmationMessage.value = null
+    }
+
+    fun clearReportError() {
+        _reportErrorMessage.value = null
     }
 
     fun openContactSupport(context: Context) = repository.openContactSupport(context)
@@ -387,15 +800,55 @@ class StarPulseViewModel(
         _selectedAudioForPost.value = null
     }
 
-    fun toggleAudioPlay(trackId: String) {
-        musicRepository.togglePlay(trackId)
+    fun toggleAudioPlay(trackId: String, context: Context? = null) {
+        musicRepository.togglePlay(trackId, context)
     }
 
     fun searchAudio(query: String, category: String? = null) {
         musicRepository.filterTracks(query, category)
     }
 
-    // Gemini AI Assistant Actions
+    fun importLocalAudio(uri: Uri, context: Context): Result<AudioTrack> {
+        return musicRepository.importLocalAudioTrack(uri, context)
+    }
+
+    fun deleteLocalAudio(trackId: String) {
+        musicRepository.deleteLocalTrack(trackId)
+    }
+
+    fun seekAudio(positionMs: Int) {
+        musicRepository.seekTo(positionMs)
+    }
+
+    fun setAudioVolume(vol: Float) {
+        musicRepository.setVolume(vol)
+    }
+
+    fun toggleAudioMute() {
+        musicRepository.toggleMute()
+    }
+
+    fun setAudioTrimRange(startMs: Int, endMs: Int) {
+        musicRepository.setTrimRange(startMs, endMs)
+    }
+
+    fun setAudioEffect(effect: String) {
+        musicRepository.setAudioEffect(effect)
+    }
+
+    fun previewTrimmedAudio(track: AudioTrack, startMs: Int, endMs: Int, context: Context) {
+        musicRepository.previewTrimmedAudio(track, startMs, endMs, context)
+    }
+
+    fun openSpotifyTrack(context: Context, track: AudioTrack) {
+        musicRepository.openSpotifyTrack(context, track)
+    }
+
+    fun clearAudioError() {
+        musicRepository.clearPlaybackError()
+    }
+
+    // AKASH AI Assistant Actions
     fun openAiHelp() {
         _isAiHelpOpen.value = true
     }
@@ -404,28 +857,76 @@ class StarPulseViewModel(
         _isAiHelpOpen.value = false
     }
 
+    fun toggleAiMaximize() {
+        _isAiMaximized.value = !_isAiMaximized.value
+    }
+
+    fun setAiMaximized(max: Boolean) {
+        _isAiMaximized.value = max
+    }
+
+    fun setGroundingEnabled(enabled: Boolean) {
+        _isGroundingEnabled.value = enabled
+    }
+
     fun sendAiQuestion(question: String) {
-        if (question.isBlank()) return
+        val q = question.trim()
+        if (q.isBlank()) return
+        if (_isAiThinking.value) return // Prevent accidental duplicate in-flight requests
+
         val userMsg = AiChatMessage(
             id = "user_${System.currentTimeMillis()}",
-            text = question.trim(),
+            text = q,
             isUser = true,
             timestampText = "Just now"
         )
+        val historyToSend = _aiChatMessages.value
         _aiChatMessages.value = _aiChatMessages.value + userMsg
         _isAiThinking.value = true
 
         viewModelScope.launch {
-            val answer = geminiService.askAssistant(question)
+            val result = geminiService.askAssistant(
+                userMessage = q,
+                history = historyToSend,
+                useGrounding = _isGroundingEnabled.value
+            )
             _isAiThinking.value = false
             val aiMsg = AiChatMessage(
                 id = "ai_${System.currentTimeMillis()}",
-                text = answer,
+                text = result.text,
+                isUser = false,
+                timestampText = "Just now",
+                sources = result.sources,
+                isGrounded = result.isGrounded,
+                searchQueries = result.searchQueries,
+                isError = result.isError,
+                canRetry = result.isError,
+                failedQuery = if (result.isError) q else null
+            )
+            _aiChatMessages.value = _aiChatMessages.value + aiMsg
+            userAiChatMap[repository.currentUser.value.id] = _aiChatMessages.value
+        }
+    }
+
+    fun retryAiQuestion(failedQuery: String) {
+        if (_isAiThinking.value) return
+        _aiChatMessages.value = _aiChatMessages.value.filterNot { it.failedQuery == failedQuery }
+        sendAiQuestion(failedQuery)
+    }
+
+    fun clearAiChat() {
+        val user = repository.currentUser.value
+        val firstName = user.name.split(" ").firstOrNull() ?: "Creator"
+        val resetMessages = listOf(
+            AiChatMessage(
+                id = "ai_welcome_${System.currentTimeMillis()}",
+                text = "✨ Chat reset! I am **AKASH AI — Your Smart AI Companion**.\n\nWhat topic, question, or creative idea would you like to explore today, $firstName?",
                 isUser = false,
                 timestampText = "Just now"
             )
-            _aiChatMessages.value = _aiChatMessages.value + aiMsg
-        }
+        )
+        _aiChatMessages.value = resetMessages
+        userAiChatMap[user.id] = resetMessages
     }
 
     // --- Onboarding & Auth Actions (Requirement 3, 5, 6) ---
@@ -437,18 +938,22 @@ class StarPulseViewModel(
 
     fun loginWithGoogle(accountName: String?, email: String?) {
         repository.loginWithGoogle(accountName, email)
+        _isOnboardingActive.value = false
     }
 
     fun loginWithPhone(phoneNumber: String, otp: String) {
         repository.loginWithPhone(phoneNumber, otp)
+        _isOnboardingActive.value = false
     }
 
     fun loginWithFacebook(accountName: String?) {
         repository.loginWithFacebook(accountName)
+        _isOnboardingActive.value = false
     }
 
     fun exploreAsGuest(customUsername: String? = null, customName: String? = null) {
         repository.exploreAsGuest(customUsername, customName)
+        _isOnboardingActive.value = false
     }
 
     fun linkGuestAccount(provider: String, identifier: String) {
@@ -483,6 +988,18 @@ class StarPulseViewModel(
 
     fun markAllNotificationsRead() {
         repository.markAllNotificationsRead()
+    }
+
+    fun clearAllNotifications() {
+        repository.clearAllNotifications()
+    }
+
+    fun updateNotificationPreferences(prefs: NotificationPreferences) {
+        repository.updateNotificationPreferences(prefs)
+    }
+
+    fun addCommentReply(postId: String, commentId: String, text: String) {
+        repository.addCommentReply(postId, commentId, text)
     }
 
     // --- Account Switching & Creation ---
@@ -552,6 +1069,10 @@ class StarPulseViewModel(
         repository.clearUpdateCheckResult()
     }
 
+    fun updateOwnerReleaseManifest(newManifest: UpdateManifest): Result<Unit> {
+        return repository.updateOwnerReleaseManifest(newManifest)
+    }
+
     // --- Community Pop-ups Actions (Section 8) ---
     fun setCommunityPopupsConsent(enabled: Boolean, frequency: CommunityPopupsFrequency = CommunityPopupsFrequency.NORMAL) {
         repository.setCommunityPopupsConsent(enabled, frequency)
@@ -579,24 +1100,194 @@ class StarPulseViewModel(
         return result
     }
 
-    fun registerWithUsernameAndPassword(username: String, password: String): Result<User> {
-        val result = repository.registerWithUsernameAndPassword(username, password)
+    fun registerWithUsernameAndPassword(
+        username: String,
+        password: String,
+        selectedCategories: List<String> = emptyList()
+    ): Result<User> {
+        val result = repository.registerWithUsernameAndPassword(username, password, selectedCategories)
         if (result.isSuccess) {
             _isOnboardingActive.value = false
+            if (!repository.hasCompletedTour()) {
+                _isFirstTimeTourVisible.value = true
+            }
         }
         return result
     }
+
+    fun openFirstTimeTour() {
+        _isFirstTimeTourVisible.value = true
+    }
+
+    fun dismissFirstTimeTour() {
+        repository.setTourCompleted(true)
+        _isFirstTimeTourVisible.value = false
+    }
+
+    fun hasCompletedTour(): Boolean {
+        return repository.hasCompletedTour()
+    }
+
+    fun getTourProgressStep(): Int = repository.getTourProgressStep()
+
+    fun setTourProgressStep(step: Int) = repository.setTourProgressStep(step)
 
     fun isUsernameAvailable(username: String): Boolean {
         return repository.isUsernameAvailable(username)
     }
 
+    fun getRememberedUsername(): String? {
+        return repository.getRememberedUsername()
+    }
+
     fun logout() {
-        repository.setOnboardingCompleted(false)
+        repository.logout()
         _isOnboardingActive.value = true
+    }
+
+    fun deleteAccount(userId: String): Boolean {
+        val success = repository.deleteAccount(userId)
+        if (success && currentUser.value.id == userId) {
+            _isOnboardingActive.value = true
+        }
+        return success
     }
 
     fun openLogin() {
         _isOnboardingActive.value = true
+    }
+
+    // --- Creator Search & Mentions ---
+    fun searchCreators(query: String): List<User> = repository.searchCreators(query)
+
+    fun getMentionSuggestions(query: String): List<User> {
+        return repository.searchCreators(query).filter { repository.isUserAuthorizedForMention(it) }
+    }
+
+    fun resolveCreatorByUsername(username: String): User? = repository.resolveCreatorByUsername(username)
+
+    fun openCreatorProfileByUsername(username: String) {
+        val creator = repository.resolveCreatorByUsername(username)
+        if (creator != null) {
+            if (creator.id == currentUser.value.id) {
+                closeCreatorProfile()
+                selectTab(MainTab.PROFILE)
+            } else {
+                openCreatorProfile(creator.id)
+            }
+        }
+    }
+
+    // --- Search & Explore Actions (Prompt 7) ---
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+        if (query.isBlank()) {
+            _searchResults.value = SearchResults(query = "")
+            _isSearching.value = false
+            return
+        }
+        _isSearching.value = true
+        repository.searchCreators(query, triggerBackendFetch = true)
+        val results = repository.searchAll(query)
+        _searchResults.value = results
+        _isSearching.value = false
+    }
+
+    fun clearSearch() {
+        _searchQuery.value = ""
+        _searchResults.value = SearchResults(query = "")
+        _isSearching.value = false
+    }
+
+    fun setExploreCategory(category: String) {
+        _selectedExploreCategory.value = category
+    }
+
+    fun setExploreFilter(filterMode: ExploreFilterMode) {
+        _selectedExploreFilter.value = filterMode
+    }
+
+    fun openPostDetail(postId: String) {
+        _activeDetailPostId.value = postId
+    }
+
+    fun closePostDetail() {
+        _activeDetailPostId.value = null
+    }
+
+    fun getExploreContentList(): List<Post> {
+        return repository.getExploreContent(
+            userId = currentUser.value.id,
+            filterMode = _selectedExploreFilter.value,
+            category = _selectedExploreCategory.value
+        )
+    }
+
+    fun getCreatorsForSelectedCategory(): List<User> {
+        return repository.getCreatorsForCategory(_selectedExploreCategory.value)
+    }
+
+    // --- Sponsored Ads Owner & User Flows ---
+    fun refreshSponsoredAdsForUser(excludeCampaignId: String? = null) {
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            sponsoredAdsRepository.refreshAdWallet(uid)
+            sponsoredAdsRepository.refreshEligibleCampaign(uid, excludeCampaignId)
+        }
+    }
+
+    fun setupOrLoginOwnerAdsBackend(passkey: String, isSetup: Boolean) {
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            val res = if (isSetup) {
+                sponsoredAdsRepository.setupOwnerPasskey(uid, passkey)
+            } else {
+                sponsoredAdsRepository.loginOwnerPasskey(uid, passkey)
+            }
+            if (res.isSuccess) {
+                sponsoredAdsRepository.refreshAdminCampaigns(uid)
+            }
+        }
+    }
+
+    fun refreshOwnerCampaigns() {
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            sponsoredAdsRepository.refreshOwnerAuthStatus()
+            sponsoredAdsRepository.refreshAdminCampaigns(uid)
+        }
+    }
+
+    fun saveSponsoredAdCampaign(input: CampaignDraftInput, onResult: (Result<SponsoredAdCampaign>) -> Unit = {}) {
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            val res = sponsoredAdsRepository.saveCampaign(input, uid)
+            onResult(res)
+        }
+    }
+
+    fun changeSponsoredAdCampaignStatus(campaignId: String, action: String, onResult: (Result<SponsoredAdCampaign>) -> Unit = {}) {
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            val res = sponsoredAdsRepository.changeCampaignStatus(campaignId, action, uid)
+            onResult(res)
+        }
+    }
+
+    fun loadSponsoredAdAnalytics(
+        campaignId: String,
+        range: AdAnalyticsRange,
+        customStartDate: String = "",
+        customEndDate: String = ""
+    ) {
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            sponsoredAdsRepository.fetchCampaignAnalytics(campaignId, range, uid, customStartDate, customEndDate)
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        musicRepository.release()
     }
 }

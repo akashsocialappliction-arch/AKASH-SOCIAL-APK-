@@ -15,7 +15,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -76,15 +78,16 @@ fun WelcomeScreen(
             .background(
                 brush = Brush.verticalGradient(
                     listOf(
-                        CosmicDarkBg,
-                        Color(0xFF0F172A),
-                        Color(0xFF1E1B4B)
+                        Color(0xFF0B0F1A),
+                        Color(0xFF121829),
+                        Color(0xFF090C14)
                     )
                 )
             )
             .statusBarsPadding()
             .navigationBarsPadding()
-            .testTag("welcome_screen")
+            .testTag("welcome_screen"),
+        contentAlignment = Alignment.Center
     ) {
         when (currentStep) {
             OnboardingStep.INSTAGRAM_WELCOME -> {
@@ -196,6 +199,7 @@ private fun WelcomeInstagramStep(
         verticalArrangement = Arrangement.Center,
         modifier = Modifier
             .fillMaxSize()
+            .widthIn(max = 520.dp)
             .padding(24.dp)
             .verticalScroll(scrollState)
     ) {
@@ -204,16 +208,16 @@ private fun WelcomeInstagramStep(
         // App Logo Emblem
         Box(
             modifier = Modifier
-                .size(92.dp)
+                .size(88.dp)
                 .clip(CircleShape)
                 .background(
                     brush = Brush.radialGradient(
-                        listOf(StarPrimary, StarPrimaryVariant, CosmicDarkSurface)
+                        listOf(StarPrimary.copy(alpha = 0.85f), StarPrimaryVariant, CosmicDarkSurface)
                     )
                 )
                 .border(
-                    width = 2.dp,
-                    brush = Brush.linearGradient(listOf(StarPrimaryLight, ReachCyanGlow)),
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = 0.22f),
                     shape = CircleShape
                 ),
             contentAlignment = Alignment.Center
@@ -222,7 +226,7 @@ private fun WelcomeInstagramStep(
                 painter = painterResource(id = R.drawable.ic_akash_social_logo),
                 contentDescription = "AKASH SOCIAL Logo",
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(54.dp)
                     .clip(CircleShape)
             )
         }
@@ -232,11 +236,11 @@ private fun WelcomeInstagramStep(
         // Heading (Requirement 3: Exact phrasing)
         Text(
             text = "Welcome to AKASH SOCIAL",
-            fontSize = 25.sp,
-            fontWeight = FontWeight.Black,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.ExtraBold,
             color = Color.White,
             textAlign = TextAlign.Center,
-            letterSpacing = 0.3.sp,
+            letterSpacing = (-0.2).sp,
             modifier = Modifier.testTag("welcome_heading")
         )
 
@@ -246,7 +250,7 @@ private fun WelcomeInstagramStep(
         Text(
             text = "Your World. Your People. Your Moments.",
             fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             color = VipGold,
             textAlign = TextAlign.Center,
             modifier = Modifier.testTag("welcome_tagline")
@@ -258,21 +262,21 @@ private fun WelcomeInstagramStep(
             text = "Connect with friends, record vertical Reels with CameraX, stream live, and join the creator community.",
             fontSize = 13.sp,
             fontWeight = FontWeight.Normal,
-            color = Color.White.copy(alpha = 0.85f),
+            color = Color.White.copy(alpha = 0.78f),
             textAlign = TextAlign.Center,
-            lineHeight = 18.sp,
+            lineHeight = 19.sp,
             modifier = Modifier.padding(horizontal = 12.dp)
         )
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(28.dp))
 
         // Instagram Card Banner (Requirement 3: Exactly @akash_social_application)
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF1E1B4B).copy(alpha = 0.75f),
+            color = Color(0xFF141926).copy(alpha = 0.94f),
             border = androidx.compose.foundation.BorderStroke(
-                1.5.dp,
-                Brush.horizontalGradient(listOf(Color(0xFFE1306C), Color(0xFFF77737), Color(0xFF833AB4)))
+                0.75.dp,
+                Color.White.copy(alpha = 0.16f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -346,7 +350,7 @@ private fun WelcomeInstagramStep(
                         .testTag("follow_instagram_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.OpenInNew,
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(18.dp)
@@ -401,6 +405,7 @@ private fun AuthSelectionStep(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .widthIn(max = 520.dp)
             .padding(24.dp)
             .verticalScroll(scrollState),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -554,7 +559,7 @@ private fun AuthSelectionStep(
         Spacer(modifier = Modifier.height(16.dp))
 
         TextButton(onClick = onBack) {
-            Icon(Icons.Filled.ArrowBack, contentDescription = null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text("Back to Welcome", color = Color.White.copy(alpha = 0.7f), fontSize = 12.5.sp)
         }
@@ -600,14 +605,14 @@ private fun PhoneOtpDialog(
                     )
                 } else {
                     Text(
-                        text = "Enter the 6-digit OTP code sent to $phoneNumber (Demo OTP: 123456)",
+                        text = "Enter the 6-digit OTP code sent to $phoneNumber",
                         fontSize = 12.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = otpCode,
                         onValueChange = { otpCode = it },
-                        placeholder = { Text("123456") },
+                        placeholder = { Text("••••••") },
                         label = { Text("6-Digit Code") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("otp_input")
@@ -702,16 +707,28 @@ private fun GuestProfileSetupDialog(
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "💡 Tip: You can link Google or Phone number later in Profile to safeguard your content permanently.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(8.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lightbulb,
+                            contentDescription = null,
+                            tint = VipGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Tip: You can link Google or Phone number later in Profile to safeguard your content permanently.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         },

@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.draw.scale
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +33,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.*
 import com.example.ui.components.*
@@ -45,17 +51,31 @@ fun HomeScreen(
     onAddComment: (String, String) -> Unit,
     onCreatorClick: (String) -> Unit,
     onOpenLiveStream: (String) -> Unit,
-    onStartLive: () -> Unit = { onOpenLiveStream("own_stream") },
+    onStartLive: (() -> Unit)? = null,
     onRepostPost: (String) -> Unit = {},
     onOpenSpotlightModal: (SpotlightMetric?) -> Unit,
     onOpenAiHelp: () -> Unit,
     onReportPost: (String) -> Unit,
+    onReportComment: ((commentId: String, text: String, authorId: String) -> Unit)? = null,
     onOpenStoryCamera: () -> Unit = {},
     onOpenReelCamera: () -> Unit = {},
     onSharePost: (String) -> Unit = {},
     onDirectMessagePost: (String, String) -> Unit = { _, _ -> },
     onShareApp: () -> Unit = {},
     onNavigateToCreate: () -> Unit = {},
+    socialNotes: List<SocialNote> = emptyList(),
+    onOpenCreateNote: () -> Unit = {},
+    onNoteClick: (SocialNote) -> Unit = {},
+    onOwnNoteClick: (SocialNote) -> Unit = {},
+    stories: List<Post> = emptyList(),
+    onStoryClick: (Post) -> Unit = {},
+    onMentionClick: (String) -> Unit = {},
+    onSearchCreators: (String) -> List<User> = { q ->
+        val clean = q.removePrefix("@").trim()
+        creators.filter {
+            clean.isEmpty() || it.displayUsername.contains(clean, ignoreCase = true) || it.name.contains(clean, ignoreCase = true)
+        }
+    },
     isLoading: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -76,24 +96,31 @@ fun HomeScreen(
                     .testTag("home_feed_list"),
                 contentPadding = PaddingValues(vertical = 8.dp)
             ) {
+            // Modern Social Notes Shelf (Section 1: Sharing Short Notes, Music & Audience)
+            item {
+                NotesShelfRow(
+                    currentUser = currentUser,
+                    notes = socialNotes,
+                    onOpenCreateNote = onOpenCreateNote,
+                    onNoteClick = onNoteClick,
+                    onOwnNoteClick = onOwnNoteClick,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+            }
+
             // Horizontal Creator Story / StarClips bar
             item {
                 CreatorStoryBar(
                     currentUser = currentUser,
                     creators = creators,
+                    stories = stories,
+                    onStoryClick = onStoryClick,
                     onCreatorClick = onCreatorClick,
                     onOpenLive = { onOpenLiveStream("live_aarav") },
-                    onStartLive = onStartLive,
                     onOpenStoryCamera = onOpenStoryCamera,
                     onOpenReelCamera = onOpenReelCamera
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            // Prominent GO LIVE Quick Action Card (Requirement 19)
-            item {
-                GoLiveQuickActionCard(onStartLive = onStartLive)
-                Spacer(modifier = Modifier.height(12.dp))
             }
 
             // Creator Spotlight Spotlight Hero Banner
@@ -125,7 +152,7 @@ fun HomeScreen(
             }
 
             // Feed Posts
-            items(posts) { post ->
+            items(posts, key = { it.id }) { post ->
                 PostCard(
                     post = post,
                     currentUserId = currentUser.id,
@@ -141,6 +168,7 @@ fun HomeScreen(
                         repostSnackbarVisible = true
                     },
                     onCreatorClick = { onCreatorClick(post.authorId) },
+                    onMentionClick = onMentionClick,
                     onReport = { onReportPost(post.id) },
                     onToggleFan = { onToggleFan(post.authorId) }
                 )
@@ -170,6 +198,12 @@ fun HomeScreen(
             CommentsBottomSheet(
                 post = activeCommentPost,
                 onAddComment = { text -> onAddComment(activeCommentPost.id, text) },
+                onReportComment = onReportComment,
+                onSearchCreators = onSearchCreators,
+                onMentionClick = { username ->
+                    activeCommentPostId = null
+                    onMentionClick(username)
+                },
                 onDismiss = { activeCommentPostId = null }
             )
         }
@@ -202,7 +236,7 @@ fun HomeScreen(
                     .align(Alignment.BottomCenter)
                     .padding(16.dp)
             ) {
-                Text("Reposted successfully to your Friends & Fans! 🔁")
+                Text("Reposted to your Friends & Fans")
             }
         }
     }
@@ -212,64 +246,82 @@ fun HomeScreen(
 fun CreatorStoryBar(
     currentUser: User,
     creators: List<User>,
+    stories: List<Post> = emptyList(),
+    onStoryClick: (Post) -> Unit = {},
     onCreatorClick: (String) -> Unit,
     onOpenLive: () -> Unit,
-    onStartLive: () -> Unit = onOpenLive,
     onOpenStoryCamera: () -> Unit = {},
     onOpenReelCamera: () -> Unit = {}
 ) {
+    val myStory = remember(stories, currentUser.id) {
+        stories.firstOrNull { it.authorId == currentUser.id }
+    }
+
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Add Story (Your Pulse + Camera trigger)
+        // Add Story (Your Story + Camera trigger)
         item {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .clickable { onOpenStoryCamera() }
+                    .clickable {
+                        if (myStory != null) onStoryClick(myStory) else onOpenStoryCamera()
+                    }
                     .testTag("story_current_user")
             ) {
                 Box(
                     modifier = Modifier
-                        .size(62.dp)
+                        .size(64.dp)
                         .clip(CircleShape)
-                        .background(
-                            brush = Brush.linearGradient(
-                                listOf(Color(0xFF8B5CF6), Color(0xFFEC4899), Color(0xFFF59E0B))
-                            )
+                        .then(
+                            if (myStory != null) {
+                                Modifier.border(
+                                    2.dp,
+                                    Brush.linearGradient(listOf(StarPrimary, Color(0xFFEC4899), VipGold)),
+                                    CircleShape
+                                )
+                            } else {
+                                Modifier.border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    CircleShape
+                                )
+                            }
                         )
-                        .padding(2.5.dp),
+                        .padding(3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        UserAvatar(user = currentUser, size = 54.dp)
+                        UserAvatar(user = currentUser, size = 56.dp)
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .size(18.dp)
+                                .size(20.dp)
                                 .clip(CircleShape)
-                                .background(StarPrimary)
-                                .border(1.5.dp, Color.Black, CircleShape),
+                                .background(MaterialTheme.colorScheme.primary)
+                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                .clickable { onOpenStoryCamera() },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Add,
                                 contentDescription = "Add Story",
-                                tint = Color.White,
+                                tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(12.dp)
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 Text(
-                    text = "Add Story ✨",
+                    text = if (myStory != null) "Your story" else "Add story",
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = if (myStory != null) FontWeight.SemiBold else FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -285,167 +337,150 @@ fun CreatorStoryBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(62.dp)
+                        .size(64.dp)
                         .clip(CircleShape)
-                        .background(
-                            brush = Brush.linearGradient(
-                                listOf(StarPrimary, ReachCyanGlow)
-                            )
+                        .border(
+                            1.5.dp,
+                            Brush.linearGradient(listOf(StarPrimary, ReachCyanGlow)),
+                            CircleShape
                         )
-                        .padding(2.dp),
+                        .padding(3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(CircleShape)
-                            .background(CosmicDarkSurface),
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
                                 imageVector = Icons.Filled.Videocam,
                                 contentDescription = "Record Reel",
-                                tint = ReachCyanGlow,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
                                 text = "REEL",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                color = Color.White
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 Text(
-                    text = "New Reel 🎬",
+                    text = "New Reel",
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = ReachCyanGlow
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
 
-        // GO LIVE (Host button)
-        item {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .clickable { onStartLive() }
-                    .testTag("story_go_live_button")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(62.dp)
-                        .clip(CircleShape)
-                        .background(
-                            brush = Brush.linearGradient(listOf(Color.Red, Color(0xFFE11D48)))
-                        )
-                        .padding(2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .background(Color(0xFF1E1B4B)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Filled.Podcasts,
-                                contentDescription = "Go Live",
-                                tint = Color.Red,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "GO LIVE",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Go Live 🔴",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.Red
-                )
-            }
-        }
-
-        // StarLive Banner Item (Watch community streams)
+        // Watch Live Item (Watch community streams)
         item {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .clickable { onOpenLive() }
-                    .testTag("story_live_badge")
+                    .testTag("story_watch_live_badge")
             ) {
                 Box(
                     modifier = Modifier
-                        .size(62.dp)
+                        .size(64.dp)
                         .clip(CircleShape)
-                        .background(
-                            brush = Brush.linearGradient(listOf(Color.Red, StreakFlame))
+                        .border(
+                            1.5.dp,
+                            Brush.linearGradient(listOf(Color(0xFFEF4444), StreakFlame)),
+                            CircleShape
                         )
-                        .padding(2.dp),
+                        .padding(3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(CircleShape)
-                            .background(CosmicDarkBg),
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = "LIVE", fontSize = 11.sp, fontWeight = FontWeight.Black, color = Color.Red)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF4444))
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "LIVE",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFEF4444)
+                            )
+                        }
                     }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 Text(
-                    text = "StarLive",
+                    text = "Watch Live",
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.Red
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
 
         // Community Creators
-        items(creators) { creator ->
+        items(creators, key = { it.id }) { creator ->
+            val creatorStory = remember(stories, creator.id) {
+                stories.firstOrNull { it.authorId == creator.id }
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .clickable { onCreatorClick(creator.id) }
+                    .clickable {
+                        if (creatorStory != null) onStoryClick(creatorStory)
+                        else onCreatorClick(creator.id)
+                    }
                     .testTag("story_creator_${creator.id}")
             ) {
                 Box(
                     modifier = Modifier
-                        .size(62.dp)
+                        .size(64.dp)
                         .clip(CircleShape)
-                        .border(
-                            2.dp,
-                            brush = Brush.linearGradient(
-                                if (creator.isFriend) listOf(FriendEmerald, ReachCyan)
-                                else listOf(StarPrimary, VipGold)
-                            ),
-                            shape = CircleShape
+                        .then(
+                            when {
+                                creatorStory != null -> Modifier.border(
+                                    width = 2.dp,
+                                    brush = Brush.linearGradient(listOf(StarPrimary, ReachCyanGlow, VipGold)),
+                                    shape = CircleShape
+                                )
+                                creator.isFriend -> Modifier.border(
+                                    width = 1.25.dp,
+                                    color = FriendEmerald.copy(alpha = 0.65f),
+                                    shape = CircleShape
+                                )
+                                else -> Modifier.border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    shape = CircleShape
+                                )
+                            }
                         )
                         .padding(3.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    UserAvatar(user = creator, size = 54.dp)
+                    UserAvatar(user = creator, size = 56.dp)
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 Text(
                     text = creator.name.split(" ").first(),
                     fontSize = 11.sp,
+                    fontWeight = if (creatorStory != null) FontWeight.SemiBold else FontWeight.Normal,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -462,13 +497,13 @@ fun SpotlightHeroCard(
 ) {
     val creator = spotlight.creator
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            Brush.linearGradient(listOf(VipGoldDark.copy(alpha = 0.5f), StarPrimary.copy(alpha = 0.5f)))
+            0.75.dp,
+            MaterialTheme.colorScheme.outlineVariant
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -485,19 +520,24 @@ fun SpotlightHeroCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = VipGold.copy(alpha = 0.2f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, VipGold.copy(alpha = 0.4f))
+                        color = VipGold.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(0.5.dp, VipGold.copy(alpha = 0.35f))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("🌟", fontSize = 11.sp)
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = VipGold,
+                                modifier = Modifier.size(12.dp)
+                            )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "CREATOR SPOTLIGHT",
+                                text = "SPOTLIGHT",
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.Black,
+                                fontWeight = FontWeight.Bold,
                                 color = VipGold
                             )
                         }
@@ -505,23 +545,35 @@ fun SpotlightHeroCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = ReachCyan.copy(alpha = 0.15f)
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Text(
                             text = spotlight.metric.badgeText,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ReachCyanGlow,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                         )
                     }
                 }
 
                 TextButton(
                     onClick = onSeeAll,
-                    contentPadding = PaddingValues(0.dp)
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                 ) {
-                    Text("Explore All →", fontSize = 11.sp, color = StarPrimaryLight)
+                    Text(
+                        text = "Explore all",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
                 }
             }
 
@@ -534,14 +586,14 @@ fun SpotlightHeroCard(
                     .fillMaxWidth()
                     .clickable { onCreatorClick() }
             ) {
-                UserAvatar(user = creator, size = 48.dp)
+                UserAvatar(user = creator, size = 46.dp)
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = creator.name,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         if (creator.vipStarActive) {
@@ -563,19 +615,19 @@ fun SpotlightHeroCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Reason Why Featured
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = "“${spotlight.reasonWhyFeatured}”",
                     fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 17.sp,
                     modifier = Modifier.padding(10.dp)
                 )
             }
@@ -586,9 +638,9 @@ fun SpotlightHeroCard(
 @Composable
 fun AiHelpBanner(onClick: () -> Unit) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = StarPrimary.copy(alpha = 0.12f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, StarPrimaryLight.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp)
@@ -596,17 +648,20 @@ fun AiHelpBanner(onClick: () -> Unit) {
             .testTag("ai_help_home_banner")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(
-                            brush = Brush.linearGradient(listOf(StarPrimary, ReachCyan))
+                            brush = Brush.linearGradient(listOf(StarPrimary, StarPrimaryVariant))
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -617,11 +672,11 @@ fun AiHelpBanner(onClick: () -> Unit) {
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = "AKASH SOCIAL NAGOD AI Assistant",
-                        fontWeight = FontWeight.Bold,
+                        text = "AKASH SOCIAL AI Assistant",
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -636,75 +691,8 @@ fun AiHelpBanner(onClick: () -> Unit) {
             Icon(
                 imageVector = Icons.Filled.ChevronRight,
                 contentDescription = null,
-                tint = StarPrimaryLight
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-    }
-}
-
-@Composable
-fun GoLiveQuickActionCard(onStartLive: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF1E1B4B),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Brush.horizontalGradient(listOf(Color.Red, StreakFlame))),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp)
-            .clickable { onStartLive() }
-            .testTag("home_go_live_action_card")
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color.Red),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Podcasts,
-                        contentDescription = "Go Live",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "GO LIVE",
-                            fontWeight = FontWeight.Black,
-                            fontSize = 14.sp,
-                            color = Color.White
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Surface(shape = RoundedCornerShape(6.dp), color = Color.Red.copy(alpha = 0.35f)) {
-                            Text("BROADCAST", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.Red, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
-                        }
-                    }
-                    Text(
-                        text = "Broadcast studio session with live chat & dynamic viewer count",
-                        fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.7f)
-                    )
-                }
-            }
-
-            Button(
-                onClick = onStartLive,
-                colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.testTag("home_go_live_button")
-            ) {
-                Text("Start", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            }
         }
     }
 }
@@ -719,19 +707,109 @@ fun PostCard(
     onShareClick: () -> Unit,
     onRepostClick: () -> Unit = {},
     onCreatorClick: () -> Unit,
+    onMentionClick: (String) -> Unit = {},
     onReport: () -> Unit,
     onToggleFan: () -> Unit
 ) {
+    val likeScale by animateFloatAsState(
+        targetValue = if (post.isLiked) 1.25f else 1.0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "post_like_scale"
+    )
+    val saveScale by animateFloatAsState(
+        targetValue = if (post.isSaved) 1.22f else 1.0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "post_save_scale"
+    )
+
     Card(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
+            .padding(horizontal = 14.dp)
             .testTag("post_card_${post.id}")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
+            // Friends/Fans Activity Recommendation Pill
+            if (post.activityRecommendation != null) {
+                val act = post.activityRecommendation!!
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .testTag("post_activity_pill_${post.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clickable { onCreatorClick() }
+                        ) {
+                            if (act.friendAvatarRes != null) {
+                                Image(
+                                    painter = painterResource(id = act.friendAvatarRes!!),
+                                    contentDescription = act.friendName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(MaterialTheme.colorScheme.primary),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = act.friendName.take(1),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = when (act.activityType) {
+                                "LIKE" -> Icons.Filled.Favorite
+                                "COMMENT" -> Icons.Filled.ChatBubble
+                                "ENJOY" -> Icons.Filled.PlayCircle
+                                else -> Icons.Filled.Handshake
+                            },
+                            contentDescription = null,
+                            tint = when (act.activityType) {
+                                "LIKE" -> Color(0xFFEF4444)
+                                "COMMENT" -> MaterialTheme.colorScheme.primary
+                                "ENJOY" -> MaterialTheme.colorScheme.secondary
+                                else -> FriendEmerald
+                            },
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when (act.activityType) {
+                                "LIKE" -> "${act.friendName} liked this post"
+                                "COMMENT" -> "${act.friendName} commented on this post"
+                                "ENJOY" -> "${act.friendName} enjoyed this reel"
+                                else -> "${act.friendName}: ${act.activityText}"
+                            },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             // Post Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -767,28 +845,20 @@ fun PostCard(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = post.authorName,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.5.sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            // Consolidate to at most primary role badge + VIP star to avoid visual clutter
                             if (post.authorId == "user_akash_dev") {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                SpecialPremiumBadge(size = 11.dp, showLabel = false)
-                                Spacer(modifier = Modifier.width(3.dp))
-                                OwnerBadge(size = 11.dp, showLabel = false)
-                                Spacer(modifier = Modifier.width(3.dp))
-                                CreatorBadge(size = 11.dp, showLabel = false)
-                                Spacer(modifier = Modifier.width(3.dp))
-                                DeveloperBadge(size = 11.dp, showLabel = false)
-                            } else {
-                                if (post.authorHasCreatorBadge) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    CreatorBadge(size = 11.dp, showLabel = false)
-                                }
-                                if (post.authorHasDeveloperBadge) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    DeveloperBadge(size = 11.dp, showLabel = false)
-                                }
+                                Spacer(modifier = Modifier.width(5.dp))
+                                OwnerBadge(size = 13.dp, showLabel = false)
+                            } else if (post.authorHasDeveloperBadge) {
+                                Spacer(modifier = Modifier.width(5.dp))
+                                DeveloperBadge(size = 13.dp, showLabel = false)
+                            } else if (post.authorHasCreatorBadge) {
+                                Spacer(modifier = Modifier.width(5.dp))
+                                CreatorBadge(size = 13.dp, showLabel = false)
                             }
                             if (post.authorHasVipStar) {
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -803,7 +873,7 @@ fun PostCard(
                             )
                             Text(
                                 text = " • ${post.timestampText}",
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -813,33 +883,21 @@ fun PostCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     // Post Type Badge
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = when (post.type) {
-                            PostType.PHOTO -> StarPrimary.copy(alpha = 0.15f)
-                            PostType.VIDEO -> StreakFlame.copy(alpha = 0.15f)
-                            PostType.STAR_CLIP -> ReachCyan.copy(alpha = 0.15f)
-                            PostType.REEL -> Color(0xFFE11D48).copy(alpha = 0.15f)
-                            PostType.STORY -> Color(0xFF8B5CF6).copy(alpha = 0.15f)
-                        }
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Text(
                             text = when (post.type) {
                                 PostType.PHOTO -> "Photo"
                                 PostType.VIDEO -> "Video"
-                                PostType.STAR_CLIP -> "StarClip 🎬"
-                                PostType.REEL -> "Reel 🎬"
-                                PostType.STORY -> "Story ✨"
+                                PostType.STAR_CLIP -> "StarClip"
+                                PostType.REEL -> "Reel"
+                                PostType.STORY -> "Story"
                             },
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = when (post.type) {
-                                PostType.PHOTO -> StarPrimaryLight
-                                PostType.VIDEO -> StreakFlameLight
-                                PostType.STAR_CLIP -> ReachCyanGlow
-                                PostType.REEL -> Color(0xFFFB7185)
-                                PostType.STORY -> Color(0xFFC084FC)
-                            },
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
 
@@ -856,13 +914,50 @@ fun PostCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             // Media Display
-            if (post.mediaRes != null) {
+            if (!post.mediaUri.isNullOrBlank() &&
+                (post.type == PostType.VIDEO || post.type == PostType.REEL || post.type == PostType.STAR_CLIP || post.type == PostType.STORY)
+            ) {
+                val cropAspect = try {
+                    post.videoCropAspect?.let { VideoCropAspect.valueOf(it) } ?: VideoCropAspect.ORIGINAL
+                } catch (_: Exception) {
+                    VideoCropAspect.ORIGINAL
+                }
+                ExoVideoPreviewPlayer(
+                    mediaUri = post.mediaUri,
+                    trimStartMs = post.trimStartMs,
+                    trimEndMs = post.trimEndMs,
+                    cropAspect = cropAspect,
+                    isMuted = false,
+                    autoPlay = false,
+                    thumbnailUri = post.thumbnailUri,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 200.dp, max = 320.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            } else if (!post.mediaUri.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(230.dp)
+                        .height(236.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(CosmicDarkSurface)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    AsyncImage(
+                        model = post.mediaUri,
+                        contentDescription = "Post Photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            } else if (post.mediaRes != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(236.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 ) {
                     Image(
                         painter = painterResource(id = post.mediaRes),
@@ -875,43 +970,45 @@ fun PostCard(
             } else if (post.type == PostType.STAR_CLIP || post.type == PostType.REEL || post.type == PostType.STORY) {
                 // Short-form vertical preview canvas
                 val typeLabel = when (post.type) {
-                    PostType.REEL -> "Reel Video 🎬 • ${if (post.videoDurationSeconds > 0) "${post.videoDurationSeconds}s" else "45s"}"
-                    PostType.STORY -> "Story ✨ • ${if (post.videoDurationSeconds > 0) "${post.videoDurationSeconds}s" else "Captured Photo"}"
-                    else -> "StarClip Video • ${post.videoDurationSeconds}s"
+                    PostType.REEL -> "Reel • ${if (post.videoDurationSeconds > 0) "${post.videoDurationSeconds}s" else "45s"}"
+                    PostType.STORY -> "Story • ${if (post.videoDurationSeconds > 0) "${post.videoDurationSeconds}s" else "Moment"}"
+                    else -> "StarClip • ${post.videoDurationSeconds}s"
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp)
+                        .height(188.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(
-                            brush = Brush.linearGradient(
-                                listOf(CosmicDarkSurface, CosmicDarkCard, StarPrimaryVariant.copy(alpha = 0.4f))
+                            brush = Brush.verticalGradient(
+                                listOf(Color(0xFF0F172A), Color(0xFF1E293B))
                             )
-                        ),
+                        )
+                        .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(50.dp)
                                 .clip(CircleShape)
-                                .background(StarPrimary.copy(alpha = 0.8f)),
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
                                 contentDescription = "Play Media",
                                 tint = Color.White,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = typeLabel,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.88f)
                         )
                     }
                 }
@@ -921,27 +1018,28 @@ fun PostCard(
             // Audio Track Pill (if sound attached)
             if (post.audioTrack != null) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Filled.MusicNote,
                             contentDescription = "Audio track",
-                            tint = ReachCyanGlow,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "${post.audioTrack.title} • ${post.audioTrack.artist}",
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(modifier = Modifier.weight(1f))
@@ -954,81 +1052,83 @@ fun PostCard(
                 }
             }
 
-            // Caption
-            Text(
+            // Caption with clickable @mention links
+            ClickableMentionText(
                 text = post.caption,
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-                lineHeight = 20.sp
+                onMentionClick = onMentionClick,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 20.sp
+                )
             )
 
             // Hashtags
             if (post.hashtags.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     post.hashtags.forEach { tag ->
                         Text(
                             text = tag,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = StarPrimaryLight
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Transparent Reach & Performance Bar
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth()
+            // Subtle Reach & Performance Telemetry Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.TrendingUp,
-                            contentDescription = null,
-                            tint = ReachCyanGlow,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "${post.reachCount} Reach",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ReachCyanGlow
-                        )
-                    }
-
-                    Text(
-                        text = "${post.viewsCount} Views",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(14.dp)
                     )
-
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "${post.sharesCount} Shares",
+                        text = "${post.reachCount} reach",
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Text(
-                        text = "${post.savesCount} Saves",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.secondary
                     )
                 }
+
+                Text(
+                    text = "${post.viewsCount} views",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    text = "${post.sharesCount} shares",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    text = "${post.savesCount} saves",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             // Action Buttons Row: Like, Comment, Share, Save
             Row(
@@ -1046,7 +1146,8 @@ fun PostCard(
                             Icon(
                                 imageVector = if (post.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                                 contentDescription = "Like",
-                                tint = if (post.isLiked) Color.Red else MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = if (post.isLiked) Color.Red else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.scale(likeScale)
                             )
                         }
                     }
@@ -1117,9 +1218,11 @@ fun PostCard(
                     Icon(
                         imageVector = if (post.isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                         contentDescription = "Save",
-                        tint = if (post.isSaved) VipGold else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (post.isSaved) VipGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.scale(saveScale)
                     )
                 }
+
             }
         }
     }
@@ -1130,9 +1233,16 @@ fun PostCard(
 fun CommentsBottomSheet(
     post: Post,
     onAddComment: (String) -> Unit,
+    onReportComment: ((commentId: String, text: String, authorId: String) -> Unit)? = null,
+    onSearchCreators: (String) -> List<User> = { emptyList() },
+    onMentionClick: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var commentInput by remember { mutableStateOf("") }
+    val activeMentionQuery = remember(commentInput) { extractActiveMentionQuery(commentInput) }
+    val mentionSuggestions = remember(activeMentionQuery) {
+        if (activeMentionQuery == null) emptyList() else onSearchCreators(activeMentionQuery)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1187,7 +1297,10 @@ fun CommentsBottomSheet(
                     }
                 } else {
                     items(post.comments) { comment ->
-                        Row(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(32.dp)
@@ -1222,19 +1335,48 @@ fun CommentsBottomSheet(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Text(
+                                ClickableMentionText(
                                     text = comment.text,
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    lineHeight = 17.sp
+                                    onMentionClick = onMentionClick,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        lineHeight = 17.sp
+                                    )
                                 )
+                            }
+                            if (onReportComment != null) {
+                                IconButton(
+                                    onClick = { onReportComment(comment.id, comment.text, comment.authorId) },
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .testTag("report_comment_${comment.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Flag,
+                                        contentDescription = "Report Comment",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (activeMentionQuery != null && mentionSuggestions.isNotEmpty()) {
+                MentionSuggestionsCard(
+                    query = activeMentionQuery,
+                    suggestions = mentionSuggestions,
+                    onSelectCreator = { creator ->
+                        commentInput = insertMentionIntoText(commentInput, creator.displayUsername)
+                    }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
 
             // Add Comment Input
             Row(
@@ -1244,7 +1386,7 @@ fun CommentsBottomSheet(
                 OutlinedTextField(
                     value = commentInput,
                     onValueChange = { commentInput = it },
-                    placeholder = { Text("Leave thoughtful creator feedback...", fontSize = 13.sp) },
+                    placeholder = { Text("Comment or @mention a creator...", fontSize = 13.sp) },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("add_comment_input"),

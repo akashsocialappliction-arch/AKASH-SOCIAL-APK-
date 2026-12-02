@@ -1,5 +1,16 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,26 +20,107 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.camera.CameraEffectsRepository
+import com.example.media.VideoMediaRepository
+import com.example.media.VideoUploadState
 import com.example.model.AudioTrack
+import com.example.model.ImportedVideoMedia
 import com.example.model.PostType
 import com.example.model.User
+import com.example.ui.components.DeviceVideoEditorCard
+import com.example.ui.components.HashtagSuggestionsCard
+import com.example.ui.components.MentionSuggestionsCard
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.extractActiveHashtagQuery
+import com.example.ui.components.extractActiveMentionQuery
+import com.example.ui.components.insertHashtagIntoText
+import com.example.ui.components.insertMentionIntoText
+import com.example.ui.components.parseHashtagsFromText
+import com.example.ui.components.parseMentionUsernamesFromText
 import com.example.ui.theme.*
+
+private data class CreationFormatMeta(
+    val type: PostType,
+    val shortLabel: String,
+    val aspectCue: String,
+    val stageSubtitle: String,
+    val publishCta: String,
+    val captionHint: String,
+    val icon: ImageVector
+)
+
+private val CREATION_FORMATS = listOf(
+    CreationFormatMeta(
+        type = PostType.PHOTO,
+        shortLabel = "Photo",
+        aspectCue = "4:5 FEED PHOTO",
+        stageSubtitle = "Pick from gallery or snap a crisp photo",
+        publishCta = "Publish Photo",
+        captionHint = "Describe your photo... Use #tags or @mention creators",
+        icon = Icons.Filled.PhotoCamera
+    ),
+    CreationFormatMeta(
+        type = PostType.REEL,
+        shortLabel = "Reel",
+        aspectCue = "9:16 VERTICAL SHORT",
+        stageSubtitle = "Full-screen vertical short video with music & FX",
+        publishCta = "Share Reel",
+        captionHint = "Hook viewers in the first line... Add #Reels or @mentions",
+        icon = Icons.Filled.Movie
+    ),
+    CreationFormatMeta(
+        type = PostType.VIDEO,
+        shortLabel = "Video",
+        aspectCue = "16:9 / 1:1 VIDEO",
+        stageSubtitle = "Record or import high-quality feed video",
+        publishCta = "Post Video",
+        captionHint = "Share the story behind this video... Use #tags or @mentions",
+        icon = Icons.Filled.Videocam
+    ),
+    CreationFormatMeta(
+        type = PostType.STAR_CLIP,
+        shortLabel = "Clip",
+        aspectCue = "9:16 STARCLIP",
+        stageSubtitle = "Fast vertical highlight clip for Discover & Clips",
+        publishCta = "Publish Clip",
+        captionHint = "Caption your StarClip... Use #StarClip or @mentions",
+        icon = Icons.Filled.Bolt
+    ),
+    CreationFormatMeta(
+        type = PostType.STORY,
+        shortLabel = "Story",
+        aspectCue = "9:16 24H STORY",
+        stageSubtitle = "Share a quick daily moment with Fans & Friends",
+        publishCta = "Share Story",
+        captionHint = "Add a quick moment note... Use #DailyStory or @mentions",
+        icon = Icons.Filled.AutoAwesome
+    )
+)
 
 @Composable
 fun CreatePostScreen(
@@ -37,35 +129,82 @@ fun CreatePostScreen(
     onOpenAudioPicker: () -> Unit,
     onRemoveAudio: () -> Unit,
     onPublish: (PostType, String, List<String>, List<String>, Int?, Int) -> Unit,
+    onSaveDraft: ((PostType, String, List<String>, List<String>, Int?, Int) -> Unit)? = null,
     onStartLive: (() -> Unit)? = null,
+    onOpenAiStudio: (() -> Unit)? = null,
+    creators: List<User> = emptyList(),
+    onSearchCreators: (String) -> List<User> = { q ->
+        val clean = q.removePrefix("@").trim()
+        creators.filter {
+            clean.isEmpty() || it.displayUsername.contains(clean, ignoreCase = true) || it.name.contains(clean, ignoreCase = true)
+        }
+    },
+    videoRepository: VideoMediaRepository? = null,
+    importedVideo: ImportedVideoMedia? = null,
+    videoUploadState: VideoUploadState = VideoUploadState.Idle,
+    onPublishWithMedia: ((PostType, String, List<String>, List<String>, Int?, Int, String?) -> Unit)? = null,
+    onSaveDraftWithMedia: ((PostType, String, List<String>, List<String>, Int?, Int, String?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val effectsRepo = remember { CameraEffectsRepository.getInstance(context) }
+    val activeEffect by effectsRepo.activeEffect.collectAsState()
+    var isEffectsStudioOpen by remember { mutableStateOf(false) }
+    var capturedEffectName by remember { mutableStateOf<String?>(null) }
+
     var selectedType by remember { mutableStateOf(PostType.PHOTO) }
     var captionText by remember { mutableStateOf("") }
     var selectedHashtags by remember { mutableStateOf(listOf("#AkashSocial", "#DailyStreak")) }
+    var customHashtagInput by remember { mutableStateOf("") }
     var selectedMentions by remember { mutableStateOf(emptyList<String>()) }
+    var creatorSearchQuery by remember { mutableStateOf("") }
+    var isCreatorSearchExpanded by remember { mutableStateOf(false) }
+
+    // Media state across Photo, Video, and Vertical Short formats
+    var selectedPhotoUri by remember { mutableStateOf<String?>(null) }
     var attachSampleArtwork by remember { mutableStateOf(false) }
+    var isCameraPhotoCaptured by remember { mutableStateOf(false) }
     var isCameraOpen by remember { mutableStateOf(false) }
     var cameraMode by remember { mutableStateOf(CameraMode.REEL) }
     var recordedVideoDuration by remember { mutableStateOf<Int?>(null) }
+
+    // Zero-permission Photo Picker for Feed Photos
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            selectedPhotoUri = uri.toString()
+            attachSampleArtwork = false
+            isCameraPhotoCaptured = false
+        }
+    }
 
     if (isCameraOpen) {
         CameraCaptureScreen(
             initialMode = cameraMode,
             onMediaCaptured = { result ->
-                recordedVideoDuration = result.durationSeconds
+                capturedEffectName = result.appliedEffectName
                 if (result.caption.isNotBlank() && captionText.isBlank()) {
                     captionText = result.caption
                 }
-                if (result.mode == CameraMode.REEL) {
-                    selectedType = PostType.REEL
-                } else if (result.mode == CameraMode.STORY) {
-                    selectedType = PostType.STORY
+                if (result.isPhoto) {
+                    selectedPhotoUri = result.mediaUri
+                    isCameraPhotoCaptured = true
+                    if (selectedType != PostType.STORY) {
+                        selectedType = PostType.PHOTO
+                    }
+                } else {
+                    recordedVideoDuration = result.durationSeconds
+                    if (result.mode == CameraMode.REEL && selectedType == PostType.PHOTO) {
+                        selectedType = PostType.REEL
+                    } else if (result.mode == CameraMode.STORY) {
+                        selectedType = PostType.STORY
+                    }
                 }
                 isCameraOpen = false
             },
             onVideoCaptured = { duration ->
-                recordedVideoDuration = duration
+                if (duration > 0) recordedVideoDuration = duration
                 isCameraOpen = false
             },
             onClose = { isCameraOpen = false }
@@ -73,443 +212,1093 @@ fun CreatePostScreen(
         return
     }
 
-    val hashtagSuggestions = listOf(
-        "#AkashSocial", "#CreatorReach", "#DailyStreak", "#StarClip", "#Design", "#Art", "#Friends"
-    )
+    val hashtagSuggestions = remember {
+        listOf("#AkashSocial", "#CreatorReach", "#DailyStreak", "#StarClip", "#Reels", "#Photography", "#Design", "#Music", "#Nagod")
+    }
 
-    val mentionSuggestions = listOf(
-        "@aarav_creates", "@ananya_art", "@aditya_v", "@yash_cinema", "@kavya_sound"
-    )
+    val activeCaptionMentionQuery = remember(captionText) {
+        extractActiveMentionQuery(captionText)
+    }
+    val captionMentionSuggestions = remember(activeCaptionMentionQuery, creators) {
+        if (activeCaptionMentionQuery == null) emptyList()
+        else onSearchCreators(activeCaptionMentionQuery).filter { it.id != currentUser.id }
+    }
+
+    val activeCaptionHashtagQuery = remember(captionText) {
+        extractActiveHashtagQuery(captionText)
+    }
+    val captionHashtagSuggestions = remember(activeCaptionHashtagQuery, selectedHashtags) {
+        val q = activeCaptionHashtagQuery ?: return@remember emptyList()
+        hashtagSuggestions.filter { tag ->
+            q.isBlank() || tag.removePrefix("#").contains(q, ignoreCase = true)
+        }
+    }
+
+    val creatorTagSuggestions = remember(creatorSearchQuery, creators) {
+        onSearchCreators(creatorSearchQuery).filter { it.id != currentUser.id }
+    }
+
+    val formatMeta = remember(selectedType) {
+        CREATION_FORMATS.first { it.type == selectedType }
+    }
+
+    val hasAttachedPhoto = selectedPhotoUri != null || attachSampleArtwork || isCameraPhotoCaptured
+    val hasAttachedVideo = importedVideo != null || recordedVideoDuration != null
+    val hasMediaReady = if (selectedType == PostType.PHOTO) hasAttachedPhoto else hasAttachedVideo
+
+    fun collectFinalHashtags(): List<String> {
+        val inlineTags = parseHashtagsFromText(captionText)
+        return (selectedHashtags + inlineTags)
+            .map { if (it.startsWith("#")) it else "#$it" }
+            .distinctBy { it.lowercase() }
+    }
+
+    fun collectFinalMentions(): List<String> {
+        val inlineMentions = parseMentionUsernamesFromText(captionText).map { "@$it" }
+        return (selectedMentions + inlineMentions).distinctBy { it.lowercase() }
+    }
+
+    fun addCustomHashtag(raw: String) {
+        val cleaned = raw.trim().removePrefix("#").replace(Regex("[^A-Za-z0-9_]"), "")
+        if (cleaned.isBlank()) return
+        val formatted = "#$cleaned"
+        if (selectedHashtags.none { it.equals(formatted, ignoreCase = true) }) {
+            selectedHashtags = selectedHashtags + formatted
+        }
+        customHashtagInput = ""
+    }
 
     val scrollState = rememberScrollState()
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(16.dp)
             .testTag("create_post_screen")
     ) {
-        // Author Header
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            UserAvatar(user = currentUser, size = 48.dp)
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = currentUser.name,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Creating for ${currentUser.fansCount} Fans & Friends",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (onStartLive != null) {
-                Button(
-                    onClick = onStartLive,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("create_screen_go_live_button")
-                ) {
-                    Icon(Icons.Filled.Podcasts, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("GO LIVE", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Post Type Tabs: Photo, Reel, Story, Video, StarClip
-        Row(
+        // Scrollable Creation Body
+        Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            listOf(
-                PostType.PHOTO to "📷 Photo",
-                PostType.REEL to "🎬 Reel",
-                PostType.STORY to "✨ Story",
-                PostType.VIDEO to "🎥 Video",
-                PostType.STAR_CLIP to "⚡ Clip"
-            ).forEach { (type, label) ->
-                val isSelected = selectedType == type
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) StarPrimary else Color.Transparent)
-                        .clickable { selectedType = type }
-                        .padding(vertical = 10.dp)
-                        .testTag("type_tab_${type.name}"),
-                    contentAlignment = Alignment.Center
-                ) {
+            // 1. Compact Header Strip (Author + Subtle Quick Actions)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                UserAvatar(user = currentUser, size = 40.dp)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface
+                        text = currentUser.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "New ${formatMeta.shortLabel} • ${currentUser.fansCount} Fans",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
-        }
 
-        // Camera Capture Action for Reel, Story, Video & StarClip
-        if (selectedType != PostType.PHOTO) {
-            val isStory = selectedType == PostType.STORY
-            val isReel = selectedType == PostType.REEL
-            val modeTitle = when {
-                isStory -> "Capture Story with CameraX"
-                isReel -> "Record Reel with CameraX"
-                else -> "Capture Video with CameraX"
-            }
-            val modeSubtitle = when {
-                isStory -> "Snap high-res photo or 15s Story clip"
-                isReel -> "Record vertical 1080p Reel with studio audio"
-                else -> "Record native camera video in real-time"
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (onStartLive != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Red.copy(alpha = 0.12f),
+                            border = BorderStroke(0.75.dp, Color.Red.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onStartLive() }
+                                .testTag("create_screen_broadcast_live_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Red)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Live", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.Red)
+                            }
+                        }
+                    }
+
+                    if (onOpenAiStudio != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = StarPrimary.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, StarPrimary.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenAiStudio() }
+                                .testTag("open_ai_studio_from_create_post_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = StarPrimaryLight, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("AI", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = StarPrimaryLight)
+                            }
+                        }
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            // 2. Format Switcher (Photo, Reel, Video, Clip, Story)
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = if (recordedVideoDuration != null) FriendEmerald.copy(alpha = 0.12f) else ReachCyan.copy(alpha = 0.1f),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (recordedVideoDuration != null) FriendEmerald else ReachCyanGlow.copy(alpha = 0.5f)
-                ),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
+                    CREATION_FORMATS.forEach { item ->
+                        val isSelected = selectedType == item.type
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(if (recordedVideoDuration != null) FriendEmerald else ReachCyanGlow),
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                .clickable { selectedType = item.type }
+                                .padding(vertical = 9.dp)
+                                .testTag("type_tab_${item.type.name}"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (recordedVideoDuration != null) Icons.Filled.Check else if (isStory) Icons.Filled.AutoAwesome else Icons.Filled.Videocam,
-                                contentDescription = null,
-                                tint = Color.Black,
-                                modifier = Modifier.size(24.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = item.icon,
+                                    contentDescription = null,
+                                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = item.shortLabel,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = if (recordedVideoDuration != null) "Camera Captured (${recordedVideoDuration}s)" else modeTitle,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (recordedVideoDuration != null) "Ready to share with your Fans & Friends ✓" else modeSubtitle,
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            cameraMode = if (isStory) CameraMode.STORY else CameraMode.REEL
-                            isCameraOpen = true
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (recordedVideoDuration != null) MaterialTheme.colorScheme.surfaceVariant else ReachCyan
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("open_camera_capture_button")
-                    ) {
-                        Text(
-                            text = if (recordedVideoDuration != null) "Retake" else if (isStory) "Capture" else "Record",
-                            color = if (recordedVideoDuration != null) MaterialTheme.colorScheme.onSurface else Color.Black,
-                            fontWeight = FontWeight.Bold
-                        )
                     }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Caption Input
-        OutlinedTextField(
-            value = captionText,
-            onValueChange = { captionText = it },
-            placeholder = { Text("What are you creating today? Share your thoughts, techniques, or milestones...") },
-            minLines = 4,
-            maxLines = 8,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("caption_input_field")
-        )
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // MUSIC / AUDIO LIBRARY SECTION
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp,
-                if (selectedAudio != null) ReachCyanGlow else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // 3. Streamlined Visual Media Stage (adapts cleanly to Photo / Short Vertical / Video)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    0.75.dp,
+                    if (hasMediaReady) FriendEmerald.copy(alpha = 0.6f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(StarPrimary.copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.MusicNote,
-                                contentDescription = null,
-                                tint = ReachCyanGlow,
-                                modifier = Modifier.size(18.dp)
+                    // Format Cue & Aspect Ratio Header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (selectedType == PostType.REEL || selectedType == PostType.STAR_CLIP || selectedType == PostType.STORY) {
+                                    ReachCyan.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                }
+                            ) {
+                                Text(
+                                    text = formatMeta.aspectCue,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.6.sp,
+                                    color = if (selectedType == PostType.REEL || selectedType == PostType.STAR_CLIP || selectedType == PostType.STORY) {
+                                        ReachCyanGlow
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = formatMeta.stageSubtitle,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+
+                    AnimatedContent(
+                        targetState = selectedType == PostType.PHOTO,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "media_stage_mode"
+                    ) { isPhotoMode ->
+                        if (isPhotoMode) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (selectedPhotoUri != null || attachSampleArtwork || isCameraPhotoCaptured) {
+                                    // Live Photo Preview Frame
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(210.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        when {
+                                            selectedPhotoUri != null -> {
+                                                AsyncImage(
+                                                    model = selectedPhotoUri,
+                                                    contentDescription = "Selected photo preview",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            attachSampleArtwork -> {
+                                                Image(
+                                                    painter = painterResource(id = R.drawable.post_artwork),
+                                                    contentDescription = "Sample artwork preview",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            else -> {
+                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = FriendEmerald,
+                                                        modifier = Modifier.size(34.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.height(6.dp))
+                                                    Text(
+                                                        text = "Camera Photo Captured",
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 14.sp,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = "Ready to publish",
+                                                        fontSize = 11.5.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        // Clear photo overlay pill
+                                        IconButton(
+                                            onClick = {
+                                                selectedPhotoUri = null
+                                                attachSampleArtwork = false
+                                                isCameraPhotoCaptured = false
+                                            },
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(8.dp)
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.6f))
+                                        ) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Remove photo", tint = Color.White, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+
+                                // 1-tap Photo Source Actions
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("pick_photo_gallery_button")
+                                    ) {
+                                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (selectedPhotoUri != null) "Change" else "Gallery",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    FilledTonalButton(
+                                        onClick = {
+                                            cameraMode = CameraMode.STORY
+                                            isCameraOpen = true
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("open_camera_capture_button")
+                                    ) {
+                                        Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Camera", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (attachSampleArtwork) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(
+                                            0.75.dp,
+                                            if (attachSampleArtwork) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                attachSampleArtwork = !attachSampleArtwork
+                                                if (attachSampleArtwork) selectedPhotoUri = null
+                                            }
+                                            .testTag("attach_artwork_checkbox")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = if (attachSampleArtwork) Icons.Filled.Check else Icons.Filled.Palette,
+                                                contentDescription = "Sample artwork",
+                                                tint = if (attachSampleArtwork) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Art",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (attachSampleArtwork) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Video & Short-Form Vertical Stage
+                            val isVerticalShort = selectedType == PostType.REEL || selectedType == PostType.STAR_CLIP || selectedType == PostType.STORY
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                // Visual frame indicator + CameraX record card
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (recordedVideoDuration != null) FriendEmerald.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(
+                                        0.75.dp,
+                                        if (recordedVideoDuration != null) FriendEmerald.copy(alpha = 0.6f) else ReachCyanGlow.copy(alpha = 0.35f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            // Visual Aspect Ratio Cue Icon Frame
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(
+                                                        width = if (isVerticalShort) 30.dp else 44.dp,
+                                                        height = if (isVerticalShort) 46.dp else 30.dp
+                                                    )
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            if (recordedVideoDuration != null) listOf(FriendEmerald, ReachCyan)
+                                                            else listOf(StarPrimary.copy(alpha = 0.28f), ReachCyan.copy(alpha = 0.28f))
+                                                        )
+                                                    )
+                                                    .border(
+                                                        0.75.dp,
+                                                        if (recordedVideoDuration != null) FriendEmerald else ReachCyanGlow.copy(alpha = 0.55f),
+                                                        RoundedCornerShape(7.dp)
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (recordedVideoDuration != null) Icons.Filled.Check else formatMeta.icon,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Column {
+                                                Text(
+                                                    text = if (recordedVideoDuration != null) {
+                                                        "Captured (${recordedVideoDuration}s)"
+                                                    } else if (isVerticalShort) {
+                                                        "Record Vertical ${formatMeta.shortLabel}"
+                                                    } else {
+                                                        "Record Feed Video"
+                                                    },
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = if (recordedVideoDuration != null) "Ready to publish or trim below" else "CameraX studio capture with live effects",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+
+                                        Button(
+                                            onClick = {
+                                                cameraMode = if (selectedType == PostType.STORY) CameraMode.STORY else CameraMode.REEL
+                                                isCameraOpen = true
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (recordedVideoDuration != null) MaterialTheme.colorScheme.surface else ReachCyan
+                                            ),
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("open_camera_capture_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Videocam,
+                                                contentDescription = null,
+                                                tint = if (recordedVideoDuration != null) MaterialTheme.colorScheme.onSurface else Color.Black,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = if (recordedVideoDuration != null) "Retake" else "Record",
+                                                color = if (recordedVideoDuration != null) MaterialTheme.colorScheme.onSurface else Color.Black,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.5.sp
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Device Video Import, Preview, Trim, Crop, Thumbnail & Cloud Sync
+                                if (videoRepository != null) {
+                                    DeviceVideoEditorCard(
+                                        videoRepository = videoRepository,
+                                        userId = currentUser.id,
+                                        importedVideo = importedVideo,
+                                        uploadState = videoUploadState,
+                                        onVideoImported = { media ->
+                                            recordedVideoDuration = ((media.trimEndMs - media.trimStartMs).coerceAtLeast(1000L) / 1000L).toInt()
+                                        },
+                                        onClearVideo = {
+                                            recordedVideoDuration = null
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Unified Caption, Live @Mentions & #Hashtags Composer Card
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "Soundtrack & Audio",
-                            fontSize = 14.sp,
+                            text = "Caption & Details",
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        Text(
+                            text = "${captionText.length}/500",
+                            fontSize = 11.sp,
+                            color = if (captionText.length > 460) StreakFlameLight else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
 
-                    if (selectedAudio != null) {
-                        IconButton(
-                            onClick = onRemoveAudio,
-                            modifier = Modifier.testTag("remove_selected_audio")
-                        ) {
-                            Icon(Icons.Filled.Close, contentDescription = "Remove audio", tint = Color.Red)
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                if (selectedAudio != null) {
-                    // Display selected audio track
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Headphones,
-                                contentDescription = null,
-                                tint = StarPrimaryLight,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = selectedAudio.title,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${selectedAudio.artist} • ${selectedAudio.durationSeconds}s",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = "Attached ✓",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = FriendEmerald
-                            )
-                        }
-                    }
-                } else {
-                    // Button to open Audio Library
-                    OutlinedButton(
-                        onClick = onOpenAudioPicker,
-                        shape = RoundedCornerShape(12.dp),
+                    OutlinedTextField(
+                        value = captionText,
+                        onValueChange = { if (it.length <= 500) captionText = it },
+                        placeholder = { Text(formatMeta.captionHint, fontSize = 13.sp) },
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("open_audio_library_button")
+                            .testTag("caption_input_field")
+                    )
+
+                    // Live Inline @Mention Suggestions while typing in Caption
+                    if (activeCaptionMentionQuery != null && captionMentionSuggestions.isNotEmpty()) {
+                        MentionSuggestionsCard(
+                            query = activeCaptionMentionQuery,
+                            suggestions = captionMentionSuggestions,
+                            onSelectCreator = { creator ->
+                                val tag = "@${creator.displayUsername}"
+                                captionText = insertMentionIntoText(captionText, creator.displayUsername)
+                                if (selectedMentions.none { it.equals(tag, ignoreCase = true) }) {
+                                    selectedMentions = selectedMentions + tag
+                                }
+                            }
+                        )
+                    }
+
+                    // Live Inline #Hashtag Suggestions while typing # in Caption
+                    if (activeCaptionHashtagQuery != null &&
+                        (captionHashtagSuggestions.isNotEmpty() || activeCaptionHashtagQuery.isNotBlank())
                     ) {
-                        Icon(Icons.Filled.LibraryMusic, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Add Music / Search Audio Tracks")
+                        HashtagSuggestionsCard(
+                            query = activeCaptionHashtagQuery,
+                            suggestions = captionHashtagSuggestions,
+                            onSelectHashtag = { tag ->
+                                captionText = insertHashtagIntoText(captionText, tag)
+                                val normalized = if (tag.startsWith("#")) tag else "#$tag"
+                                if (selectedHashtags.none { it.equals(normalized, ignoreCase = true) }) {
+                                    selectedHashtags = selectedHashtags + normalized
+                                }
+                            }
+                        )
+                    }
+
+                    // One-Tap Composer Quick Toolbar: # Tag, @ Mention, Music, Effects
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (!captionText.endsWith("#")) {
+                                        captionText = if (captionText.isBlank()) "#" else "${captionText.trimEnd()} #"
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("quick_insert_hashtag_button")
+                            ) {
+                                Text("#", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = ReachCyanGlow)
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Add Tag", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        item {
+                            FilledTonalButton(
+                                onClick = {
+                                    isCreatorSearchExpanded = true
+                                    if (!captionText.endsWith("@")) {
+                                        captionText = if (captionText.isBlank()) "@" else "${captionText.trimEnd()} @"
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("quick_insert_mention_button")
+                            ) {
+                                Icon(Icons.Filled.AlternateEmail, contentDescription = null, modifier = Modifier.size(15.dp), tint = StarPrimaryLight)
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Mention", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        item {
+                            FilledTonalButton(
+                                onClick = onOpenAudioPicker,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("open_audio_library_button")
+                            ) {
+                                Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(15.dp), tint = ReachCyanGlow)
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = selectedAudio?.title ?: "Music",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        item {
+                            FilledTonalButton(
+                                onClick = { isEffectsStudioOpen = true },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("open_effects_studio_button")
+                            ) {
+                                Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(15.dp), tint = ReachCyanGlow)
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = capturedEffectName ?: activeEffect?.name ?: "Effects",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Attached Audio Summary Pill (only appears when music is added)
+                    AnimatedVisibility(visible = selectedAudio != null) {
+                        if (selectedAudio != null) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(0.75.dp, StarPrimary.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Filled.Headphones, contentDescription = null, tint = StarPrimaryLight, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = selectedAudio.title,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${selectedAudio.artist} • ${selectedAudio.durationSeconds}s",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = onOpenAudioPicker,
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.testTag("edit_attached_audio_button")
+                                    ) {
+                                        Text("Edit", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    IconButton(
+                                        onClick = onRemoveAudio,
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .testTag("remove_selected_audio")
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Remove audio", tint = Color.Red.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Applied Camera Effect Pill (only appears when an effect is active)
+                    val currentEffectLabel = capturedEffectName ?: activeEffect?.name
+                    AnimatedVisibility(visible = currentEffectLabel != null) {
+                        if (currentEffectLabel != null) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ReachCyanGlow.copy(alpha = 0.1f),
+                                border = BorderStroke(0.75.dp, ReachCyanGlow.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.FilterVintage, contentDescription = null, tint = ReachCyanGlow, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Effect: $currentEffectLabel",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = ReachCyanGlow
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            capturedEffectName = null
+                                            effectsRepo.clearActiveEffect()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text("Clear", fontSize = 11.sp, color = Color.Red.copy(alpha = 0.85f))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Sample Artwork toggle
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Checkbox(
-                checked = attachSampleArtwork,
-                onCheckedChange = { attachSampleArtwork = it },
-                modifier = Modifier.testTag("attach_artwork_checkbox")
-            )
-            Text(
-                text = "Attach Hi-Res Visual Artwork (${if (selectedType == PostType.STAR_CLIP) "Vertical Clip Render" else "Starlight City Skyline"})",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Hashtags Row
-        Text(
-            text = "Add Hashtags:",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(hashtagSuggestions) { tag ->
-                val isSelected = selectedHashtags.contains(tag)
-                FilterChip(
-                    selected = isSelected,
-                    onClick = {
-                        selectedHashtags = if (isSelected) selectedHashtags - tag else selectedHashtags + tag
-                    },
-                    label = { Text(tag, fontSize = 11.sp) },
-                    modifier = Modifier.testTag("chip_tag_$tag")
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Mentions Row
-        Text(
-            text = "Mention Creators:",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(mentionSuggestions) { mention ->
-                val isSelected = selectedMentions.contains(mention)
-                FilterChip(
-                    selected = isSelected,
-                    onClick = {
-                        selectedMentions = if (isSelected) selectedMentions - mention else selectedMentions + mention
-                    },
-                    label = { Text(mention, fontSize = 11.sp) },
-                    modifier = Modifier.testTag("chip_mention_$mention")
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Reach Forecast & Task Reward Indicator
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = ReachCyan.copy(alpha = 0.1f),
-            border = androidx.compose.foundation.BorderStroke(1.dp, ReachCyan.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // 5. Easy Hashtags & Creator Mentions Card
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Filled.AutoAwesome,
-                    contentDescription = null,
-                    tint = ReachCyanGlow,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Hashtags Header + Custom Tag Input
                     Text(
-                        text = "Projected Reach: 1,200 – 2,200 creators",
+                        text = "Hashtags",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = ReachCyanGlow
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text(
-                        text = "Publishing will advance your active Tasks & streak score!",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = customHashtagInput,
+                            onValueChange = { customHashtagInput = it },
+                            placeholder = { Text("Add custom #hashtag...", fontSize = 12.sp) },
+                            prefix = { Text("#", fontWeight = FontWeight.Bold, color = ReachCyanGlow) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { addCustomHashtag(customHashtagInput) }),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("custom_hashtag_input")
+                        )
+                        FilledTonalButton(
+                            onClick = { addCustomHashtag(customHashtagInput) },
+                            enabled = customHashtagInput.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(50.dp)
+                                .testTag("add_custom_hashtag_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "Add hashtag", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    // Trending + Custom Selected Hashtag Chips
+                    val displayedTags = remember(hashtagSuggestions, selectedHashtags) {
+                        (selectedHashtags + hashtagSuggestions).distinctBy { it.lowercase() }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(displayedTags, key = { it.lowercase() }) { tag ->
+                            val isSelected = selectedHashtags.any { it.equals(tag, ignoreCase = true) }
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedHashtags = if (isSelected) {
+                                        selectedHashtags.filterNot { it.equals(tag, ignoreCase = true) }
+                                    } else {
+                                        selectedHashtags + tag
+                                    }
+                                },
+                                label = { Text(tag, fontSize = 11.5.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                                trailingIcon = if (isSelected) {
+                                    { Icon(Icons.Filled.Close, contentDescription = "Remove $tag", modifier = Modifier.size(13.dp)) }
+                                } else null,
+                                modifier = Modifier.testTag("chip_tag_$tag")
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+                    // Creator Mentions Section
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isCreatorSearchExpanded = !isCreatorSearchExpanded },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.AlternateEmail, contentDescription = null, tint = StarPrimaryLight, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (selectedMentions.isEmpty()) "Tag Creators" else "Tagged Creators (${selectedMentions.size})",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Icon(
+                            imageVector = if (isCreatorSearchExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = "Toggle creator search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // Active selected mentions pills (always visible when non-empty)
+                    if (selectedMentions.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(selectedMentions, key = { it.lowercase() }) { mention ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = { selectedMentions = selectedMentions.filterNot { it.equals(mention, ignoreCase = true) } },
+                                    label = { Text(mention, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) },
+                                    trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Remove $mention", modifier = Modifier.size(13.dp)) }
+                                )
+                            }
+                        }
+                    }
+
+                    // Creator search + suggestion chips
+                    AnimatedVisibility(visible = isCreatorSearchExpanded || creatorSearchQuery.isNotEmpty() || selectedMentions.isEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = creatorSearchQuery,
+                                onValueChange = { creatorSearchQuery = it },
+                                placeholder = { Text("Search creator by name or @username...", fontSize = 12.sp) },
+                                leadingIcon = { Icon(Icons.Filled.PersonSearch, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                trailingIcon = {
+                                    if (creatorSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { creatorSearchQuery = "" }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Clear creator search", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_post_creator_search_input")
+                            )
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(creatorTagSuggestions.take(12), key = { it.id }) { creator ->
+                                    val mention = "@${creator.displayUsername}"
+                                    val isSelected = selectedMentions.any { it.equals(mention, ignoreCase = true) }
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            if (isSelected) {
+                                                selectedMentions = selectedMentions.filterNot { it.equals(mention, ignoreCase = true) }
+                                            } else {
+                                                selectedMentions = selectedMentions + mention
+                                                if (!captionText.contains(mention, ignoreCase = true)) {
+                                                    captionText = if (captionText.isBlank()) "$mention " else "${captionText.trimEnd()} $mention "
+                                                }
+                                            }
+                                        },
+                                        label = { Text("${creator.name} ($mention)", fontSize = 11.sp) },
+                                        modifier = Modifier.testTag("chip_mention_$mention")
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Publish Button
-        Button(
-            onClick = {
-                val finalCaption = if (captionText.isBlank()) {
-                    when (selectedType) {
-                        PostType.PHOTO -> "Sharing new creator concept art on StarPulse! 🚀"
-                        PostType.VIDEO -> "New studio workflow video. Check out the creative process!"
-                        PostType.STAR_CLIP -> "Daily StarClip: Building momentum and keeping our streak alive! 🔥"
-                        PostType.REEL -> "New Reel clip recorded with CameraX! 🎬 #Reels #AKASHSOCIAL"
-                        PostType.STORY -> "Moments on AKASH SOCIAL ✨ #DailyStory"
-                    }
-                } else captionText
-
-                val mediaRes = if (attachSampleArtwork) R.drawable.post_artwork else null
-                val duration = recordedVideoDuration ?: (if (selectedType == PostType.REEL) 45 else if (selectedType == PostType.STAR_CLIP) 38 else if (selectedType == PostType.VIDEO) 65 else 0)
-
-                onPublish(selectedType, finalCaption, selectedHashtags, selectedMentions, mediaRes, duration)
-            },
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = StarPrimary),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .testTag("publish_post_button")
+        // 6. Pinned Bottom Action Dock (Minimal-Step One-Tap Publish & Draft)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = "Publish to AKASH SOCIAL NAGOD",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Concise Readiness & Reach Visual Cue
+                    val finalTagCount = collectFinalHashtags().size
+                    val finalMentionCount = collectFinalMentions().size
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (hasMediaReady || captionText.isNotBlank()) FriendEmerald else ReachCyanGlow)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = buildString {
+                                    append(if (hasMediaReady) "Media attached" else formatMeta.shortLabel)
+                                    if (finalTagCount > 0) append(" • $finalTagCount tags")
+                                    if (finalMentionCount > 0) append(" • $finalMentionCount mentions")
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "Est. reach 1.2K–2.2K",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ReachCyanGlow
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onSaveDraft != null || onSaveDraftWithMedia != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    val finalCaption = if (captionText.isBlank()) "Untitled Draft" else captionText
+                                    val mediaRes = if (attachSampleArtwork) R.drawable.post_artwork else null
+                                    val duration = recordedVideoDuration ?: when (selectedType) {
+                                        PostType.REEL -> 45
+                                        PostType.STAR_CLIP -> 38
+                                        PostType.VIDEO -> 65
+                                        else -> 0
+                                    }
+                                    val finalTags = collectFinalHashtags()
+                                    val finalMentions = collectFinalMentions()
+                                    if (onSaveDraftWithMedia != null) {
+                                        onSaveDraftWithMedia(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri)
+                                    } else {
+                                        onSaveDraft?.invoke(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration)
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("save_draft_button")
+                            ) {
+                                Icon(Icons.Filled.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Draft", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                val finalCaption = if (captionText.isBlank()) {
+                                    when (selectedType) {
+                                        PostType.PHOTO -> "Sharing a new moment on AKASH SOCIAL"
+                                        PostType.VIDEO -> "New studio workflow video. Check out the creative process!"
+                                        PostType.STAR_CLIP -> "Daily StarClip: Keeping the creative streak alive!"
+                                        PostType.REEL -> "New vertical Reel on AKASH SOCIAL #Reels"
+                                        PostType.STORY -> "Daily Story update #DailyStory"
+                                    }
+                                } else captionText
+
+                                val mediaRes = if (attachSampleArtwork) R.drawable.post_artwork else null
+                                val duration = recordedVideoDuration ?: when (selectedType) {
+                                    PostType.REEL -> 45
+                                    PostType.STAR_CLIP -> 38
+                                    PostType.VIDEO -> 65
+                                    else -> 0
+                                }
+                                val finalTags = collectFinalHashtags()
+                                val finalMentions = collectFinalMentions()
+                                if (onPublishWithMedia != null) {
+                                    onPublishWithMedia(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri)
+                                } else {
+                                    onPublish(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration)
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = StarPrimary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("publish_post_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = formatMeta.publishCta,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    if (isEffectsStudioOpen) {
+        CameraEffectsStudioSheet(
+            repository = effectsRepo,
+            onDismiss = { isEffectsStudioOpen = false }
+        )
     }
 }

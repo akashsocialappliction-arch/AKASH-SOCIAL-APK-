@@ -1,0 +1,14 @@
+[
+  {
+    "id": "msg_1793707332704",
+    "senderId": "user_akash_dev",
+    "receiverId": "user_priya_sharma",
+    "text": "Hello Priya!",
+    "mediaUrl": null,
+    "mediaType": null,
+    "timestampText": "05:32 PM",
+    "timestampMs": 1793707332704,
+    "status": "READ",
+    "seenTimestampMs": 1793707337256
+  }
+]

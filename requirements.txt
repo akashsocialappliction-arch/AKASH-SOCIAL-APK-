@@ -1,0 +1,3 @@
+# AKASH SOCIAL WebRTC Signaling Server
+# Built with Python standard library (asyncio, hashlib, base64, json).
+# Zero external package dependencies required.

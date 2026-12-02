@@ -1,6 +1,11 @@
 {
   "name": "AKASH SOCIAL NAGOD",
-  "description": "Modern creatorfrom Nagod satna madhya pradesh begginer 16 years old boy-focused social media network powered by Fans, Friends, Streaks, Reach Milestones, Tasks, and the VIP Star badge.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "description": "Full-stack creator network featuring AKASH AI Super Studio, Camera Effects Studio, WebRTC calling, Early Monthly Credit Claims, and Smart Updates.",
+  "requestFramePermissions": [
+    "android.permission.CAMERA",
+    "android.permission.RECORD_AUDIO"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

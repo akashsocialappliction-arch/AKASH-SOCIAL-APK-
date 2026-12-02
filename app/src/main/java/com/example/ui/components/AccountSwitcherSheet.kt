@@ -40,7 +40,7 @@ fun AccountSwitcherBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         dragHandle = { BottomSheetDefaults.DragHandle() },
         modifier = Modifier.testTag("account_switcher_bottom_sheet")
     ) {
@@ -98,11 +98,11 @@ fun AccountSwitcherBottomSheet(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                else MaterialTheme.colorScheme.surfaceVariant,
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = androidx.compose.foundation.BorderStroke(
-                            width = if (isActive) 1.5.dp else 1.dp,
+                            width = if (isActive) 1.25.dp else 0.75.dp,
                             color = if (isActive) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                                    else MaterialTheme.colorScheme.outlineVariant
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -133,8 +133,8 @@ fun AccountSwitcherBottomSheet(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     if (account.isOwner) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("👑", fontSize = 12.sp)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        OwnerBadge(size = 12.dp, showLabel = false)
                                     } else if (account.isVerified) {
                                         Spacer(modifier = Modifier.width(4.dp))
                                         VerifiedBadge(size = 13.dp)
@@ -239,8 +239,8 @@ fun CreateAccountDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp)

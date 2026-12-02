@@ -50,38 +50,32 @@ fun PremiumStarBadgeImage(
 @Composable
 fun VipStarBadge(
     modifier: Modifier = Modifier,
-    size: Dp = 18.dp,
+    size: Dp = 16.dp,
     showLabel: Boolean = false,
     labelModifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier
-            .testTag("vip_star_badge")
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                brush = Brush.horizontalGradient(
-                    listOf(VipGoldDark.copy(alpha = 0.25f), VipGold.copy(alpha = 0.35f))
-                )
-            )
-            .border(
-                1.dp,
-                brush = Brush.linearGradient(listOf(VipGold, VipGoldLight)),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .padding(horizontal = if (showLabel) 6.dp else 4.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = VipGold.copy(alpha = 0.14f),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, VipGold.copy(alpha = 0.45f)),
+        modifier = modifier.testTag("vip_star_badge")
     ) {
-        PremiumStarBadgeImage(size = size)
-        if (showLabel) {
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Premium Star",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = VipGold,
-                modifier = labelModifier
-            )
+        Row(
+            modifier = Modifier.padding(horizontal = if (showLabel) 8.dp else 4.dp, vertical = 2.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            PremiumStarBadgeImage(size = size)
+            if (showLabel) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Premium",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VipGold,
+                    modifier = labelModifier
+                )
+            }
         }
     }
 }
@@ -89,41 +83,35 @@ fun VipStarBadge(
 @Composable
 fun DeveloperBadge(
     modifier: Modifier = Modifier,
-    size: Dp = 14.dp,
+    size: Dp = 13.dp,
     showLabel: Boolean = true
 ) {
-    Row(
-        modifier = modifier
-            .testTag("developer_badge")
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                brush = Brush.horizontalGradient(
-                    listOf(StarPrimary.copy(alpha = 0.25f), ReachCyan.copy(alpha = 0.35f))
-                )
-            )
-            .border(
-                1.dp,
-                brush = Brush.linearGradient(listOf(ReachCyanGlow, StarPrimaryLight)),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .padding(horizontal = if (showLabel) 8.dp else 4.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = ReachCyan.copy(alpha = 0.14f),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, ReachCyanGlow.copy(alpha = 0.4f)),
+        modifier = modifier.testTag("developer_badge")
     ) {
-        Icon(
-            imageVector = Icons.Filled.Code,
-            contentDescription = "Developer of AKASH SOCIAL",
-            tint = ReachCyanGlow,
-            modifier = Modifier.size(size)
-        )
-        if (showLabel) {
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Developer of AKASH SOCIAL",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = ReachCyanGlow
+        Row(
+            modifier = Modifier.padding(horizontal = if (showLabel) 8.dp else 5.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Code,
+                contentDescription = "Developer of AKASH SOCIAL",
+                tint = ReachCyanGlow,
+                modifier = Modifier.size(size)
             )
+            if (showLabel) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Developer",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ReachCyanGlow
+                )
+            }
         }
     }
 }
@@ -131,43 +119,35 @@ fun DeveloperBadge(
 @Composable
 fun OwnerBadge(
     modifier: Modifier = Modifier,
-    size: Dp = 14.dp,
+    size: Dp = 13.dp,
     showLabel: Boolean = true
 ) {
-    Row(
-        modifier = modifier
-            .testTag("owner_badge")
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                brush = Brush.horizontalGradient(
-                    listOf(Color(0xFFB45309), Color(0xFFD97706), Color(0xFFF59E0B))
-                )
-            )
-            .border(
-                1.dp,
-                brush = Brush.linearGradient(
-                    listOf(Color(0xFFFDE047), Color(0xFFFCD34D), Color(0xFFFFFFFF))
-                ),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .padding(horizontal = if (showLabel) 8.dp else 4.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = VipGoldDark.copy(alpha = 0.18f),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, VipGold.copy(alpha = 0.55f)),
+        modifier = modifier.testTag("owner_badge")
     ) {
-        Icon(
-            imageVector = Icons.Filled.Diamond,
-            contentDescription = "Owner",
-            tint = Color(0xFFFEF08A),
-            modifier = Modifier.size(size)
-        )
-        if (showLabel) {
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Owner 👑",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Black,
-                color = Color.White
+        Row(
+            modifier = Modifier.padding(horizontal = if (showLabel) 8.dp else 5.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.VerifiedUser,
+                contentDescription = "Founder & Owner",
+                tint = VipGold,
+                modifier = Modifier.size(size)
             )
+            if (showLabel) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Founder",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VipGold
+                )
+            }
         }
     }
 }
@@ -175,43 +155,35 @@ fun OwnerBadge(
 @Composable
 fun SpecialPremiumBadge(
     modifier: Modifier = Modifier,
-    size: Dp = 14.dp,
+    size: Dp = 13.dp,
     showLabel: Boolean = true
 ) {
-    Row(
-        modifier = modifier
-            .testTag("special_premium_badge")
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                brush = Brush.horizontalGradient(
-                    listOf(Color(0xFF7C3AED), Color(0xFFC026D3), Color(0xFFE11D48), Color(0xFFF59E0B))
-                )
-            )
-            .border(
-                1.dp,
-                brush = Brush.linearGradient(
-                    listOf(Color(0xFFFDE047), Color(0xFFFFFFFF), Color(0xFFF472B6))
-                ),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .padding(horizontal = if (showLabel) 8.dp else 4.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = StarPrimary.copy(alpha = 0.16f),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, StarPrimaryLight.copy(alpha = 0.45f)),
+        modifier = modifier.testTag("special_premium_badge")
     ) {
-        Icon(
-            imageVector = Icons.Filled.Star,
-            contentDescription = "Special Premium Badge",
-            tint = Color(0xFFFEF08A),
-            modifier = Modifier.size(size)
-        )
-        if (showLabel) {
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Special Premium ⭐",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Black,
-                color = Color.White
+        Row(
+            modifier = Modifier.padding(horizontal = if (showLabel) 8.dp else 5.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.AutoAwesome,
+                contentDescription = "Special Premium",
+                tint = StarPrimaryLight,
+                modifier = Modifier.size(size)
             )
+            if (showLabel) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Pro+",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = StarPrimaryLight
+                )
+            }
         }
     }
 }
@@ -219,64 +191,50 @@ fun SpecialPremiumBadge(
 @Composable
 fun VerifiedBadge(
     modifier: Modifier = Modifier,
-    size: Dp = 14.dp
+    size: Dp = 15.dp
 ) {
-    Surface(
-        shape = CircleShape,
-        color = ReachCyanGlow,
-        modifier = modifier.size(size).testTag("verified_badge")
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = Icons.Filled.Check,
-                contentDescription = "Verified",
-                tint = Color.Black,
-                modifier = Modifier.size((size.value * 0.7f).dp)
-            )
-        }
-    }
+    Icon(
+        imageVector = Icons.Filled.Verified,
+        contentDescription = "Verified",
+        tint = ReachCyanGlow,
+        modifier = modifier
+            .size(size)
+            .testTag("verified_badge")
+    )
 }
 
 @Composable
 fun OwnerPremiumBadge(
     modifier: Modifier = Modifier,
-    size: Dp = 14.dp,
+    size: Dp = 13.dp,
     showLabel: Boolean = true
 ) {
-    Row(
-        modifier = modifier
-            .testTag("owner_premium_badge")
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                brush = Brush.horizontalGradient(
-                    listOf(Color(0xFFB45309), Color(0xFFD97706), Color(0xFFF59E0B), Color(0xFF8B5CF6))
-                )
-            )
-            .border(
-                1.dp,
-                brush = Brush.linearGradient(
-                    listOf(Color(0xFFFDE047), Color(0xFFFCD34D), Color(0xFFFFFFFF))
-                ),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .padding(horizontal = if (showLabel) 8.dp else 4.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = VipGoldDark.copy(alpha = 0.18f),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, VipGold.copy(alpha = 0.55f)),
+        modifier = modifier.testTag("owner_premium_badge")
     ) {
-        Icon(
-            imageVector = Icons.Filled.Diamond,
-            contentDescription = "Owner • Creator",
-            tint = Color(0xFFFEF08A),
-            modifier = Modifier.size(size)
-        )
-        if (showLabel) {
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Owner • Creator 👑",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Black,
-                color = Color.White
+        Row(
+            modifier = Modifier.padding(horizontal = if (showLabel) 8.dp else 5.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.VerifiedUser,
+                contentDescription = "Founder • Creator",
+                tint = VipGold,
+                modifier = Modifier.size(size)
             )
+            if (showLabel) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Founder • Creator",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VipGold
+                )
+            }
         }
     }
 }
@@ -284,44 +242,36 @@ fun OwnerPremiumBadge(
 @Composable
 fun CreatorBadge(
     modifier: Modifier = Modifier,
-    size: Dp = 14.dp,
+    size: Dp = 13.dp,
     showLabel: Boolean = true,
     isOwner: Boolean = false
 ) {
-    Row(
-        modifier = modifier
-            .testTag("creator_badge")
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                brush = Brush.horizontalGradient(
-                    listOf(Color(0xFF4F46E5), Color(0xFF7C3AED), Color(0xFFDB2777))
-                )
-            )
-            .border(
-                1.dp,
-                brush = Brush.linearGradient(
-                    listOf(Color(0xFFC7D2FE), Color(0xFFF472B6), Color(0xFFFDE047))
-                ),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .padding(horizontal = if (showLabel) 8.dp else 4.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = StarPrimary.copy(alpha = 0.15f),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, StarPrimaryLight.copy(alpha = 0.45f)),
+        modifier = modifier.testTag("creator_badge")
     ) {
-        Icon(
-            imageVector = Icons.Filled.WorkspacePremium,
-            contentDescription = "Creator",
-            tint = Color(0xFFFEF08A),
-            modifier = Modifier.size(size)
-        )
-        if (showLabel) {
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = if (isOwner) "Owner • Creator 👑" else "Creator",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Black,
-                color = Color.White
+        Row(
+            modifier = Modifier.padding(horizontal = if (showLabel) 8.dp else 5.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.WorkspacePremium,
+                contentDescription = "Creator",
+                tint = StarPrimaryLight,
+                modifier = Modifier.size(size)
             )
+            if (showLabel) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = if (isOwner) "Founder • Creator" else "Creator",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = StarPrimaryLight
+                )
+            }
         }
     }
 }
@@ -333,28 +283,32 @@ fun StreakChip(
     onClick: (() -> Unit)? = null
 ) {
     val clickableModifier = if (onClick != null) {
-        modifier.clickable(onClick = onClick)
+        modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
     } else modifier
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = StreakFlame.copy(alpha = 0.15f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, StreakFlame.copy(alpha = 0.6f)),
+        shape = RoundedCornerShape(999.dp),
+        color = StreakFlame.copy(alpha = 0.12f),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, StreakFlame.copy(alpha = 0.4f)),
         modifier = clickableModifier.testTag("streak_chip")
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "🔥",
-                fontSize = 13.sp
+            Icon(
+                imageVector = Icons.Filled.LocalFireDepartment,
+                contentDescription = "Activity Streak",
+                tint = StreakFlameLight,
+                modifier = Modifier.size(13.dp)
             )
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(3.dp))
             Text(
-                text = "$streakDays Days",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.ExtraBold,
+                text = "${streakDays}d",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
                 color = StreakFlameLight
             )
         }
@@ -368,9 +322,6 @@ fun FanFriendButton(
     modifier: Modifier = Modifier,
     compact: Boolean = false
 ) {
-    // Unique Fans and Friends system:
-    // User is Fan of creator -> target gains fan
-    // If target also fans user -> "Friends 🤝"
     val isFriend = user.isFriend
     val isFan = user.isCurrentUserFan
 
@@ -393,8 +344,8 @@ fun FanFriendButton(
     )
 
     val buttonText = when {
-        isFriend -> "Friends 🤝"
-        isFan -> "Fan ✓"
+        isFriend -> "Friends"
+        isFan -> "Fan"
         else -> "Be a Fan"
     }
 
@@ -404,40 +355,37 @@ fun FanFriendButton(
             containerColor = backgroundColor,
             contentColor = contentColor
         ),
-        shape = RoundedCornerShape(14.dp),
+        border = if (isFan && !isFriend) androidx.compose.foundation.BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline) else null,
+        shape = RoundedCornerShape(12.dp),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
         contentPadding = PaddingValues(
-            horizontal = if (compact) 10.dp else 16.dp,
-            vertical = if (compact) 6.dp else 10.dp
+            horizontal = if (compact) 12.dp else 16.dp,
+            vertical = if (compact) 6.dp else 9.dp
         ),
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = if (compact) 36.dp else 42.dp)
             .testTag("fan_friend_button_${user.id}")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            if (isFriend) {
-                Icon(
-                    imageVector = Icons.Filled.Favorite,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = Color.White
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-            } else if (!isFan) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = Color.White
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-            }
+            Icon(
+                imageVector = when {
+                    isFriend -> Icons.Filled.Handshake
+                    isFan -> Icons.Filled.Check
+                    else -> Icons.Filled.PersonAddAlt1
+                },
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = contentColor
+            )
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = buttonText,
                 fontSize = if (compact) 12.sp else 13.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
             )
         }
     }
@@ -452,8 +400,12 @@ fun UserAvatar(
     onClick: (() -> Unit)? = null
 ) {
     val clickableModifier = if (onClick != null) {
-        modifier.clickable(onClick = onClick)
+        modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
     } else modifier
+
+    val ringBg = MaterialTheme.colorScheme.surface
 
     Box(
         modifier = clickableModifier
@@ -476,7 +428,7 @@ fun UserAvatar(
                     .clip(CircleShape)
                     .background(
                         brush = Brush.linearGradient(
-                            listOf(StarPrimaryVariant, ReachCyan)
+                            listOf(StarPrimary, ReachCyan)
                         )
                     ),
                 contentAlignment = Alignment.Center
@@ -485,41 +437,46 @@ fun UserAvatar(
                     text = user.name.take(1).uppercase(),
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    fontSize = (size.value * 0.42f).sp
+                    fontSize = (size.value * 0.40f).sp
                 )
             }
         }
 
-        if (user.isOwner) {
+        if (showOnline && user.isOnline) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(x = 2.dp, y = 2.dp)
-                    .size((size.value * 0.40f).dp)
+                    .size((size.value * 0.28f).coerceAtLeast(10f).dp)
                     .clip(CircleShape)
-                    .background(CosmicDarkBg)
-                    .border(
-                        1.5.dp,
-                        Brush.linearGradient(listOf(Color(0xFFFDE047), Color(0xFFF59E0B))),
-                        CircleShape
-                    ),
+                    .background(FriendEmeraldGlow)
+                    .border(1.5.dp, ringBg, CircleShape)
+            )
+        } else if (user.isOwner) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 1.dp, y = 1.dp)
+                    .size((size.value * 0.36f).dp)
+                    .clip(CircleShape)
+                    .background(ringBg)
+                    .border(1.dp, VipGold, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Diamond,
-                    contentDescription = "Owner • Creator",
-                    tint = Color(0xFFFEF08A),
-                    modifier = Modifier.size((size.value * 0.26f).dp)
+                    imageVector = Icons.Filled.VerifiedUser,
+                    contentDescription = "Founder • Creator",
+                    tint = VipGold,
+                    modifier = Modifier.size((size.value * 0.22f).dp)
                 )
             }
         } else if (user.isDeveloper) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(x = 2.dp, y = 2.dp)
-                    .size((size.value * 0.38f).dp)
+                    .offset(x = 1.dp, y = 1.dp)
+                    .size((size.value * 0.36f).dp)
                     .clip(CircleShape)
-                    .background(CosmicDarkBg)
+                    .background(ringBg)
                     .border(1.dp, ReachCyanGlow, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
@@ -527,21 +484,21 @@ fun UserAvatar(
                     imageVector = Icons.Filled.Code,
                     contentDescription = "Developer of AKASH SOCIAL",
                     tint = ReachCyanGlow,
-                    modifier = Modifier.size((size.value * 0.26f).dp)
+                    modifier = Modifier.size((size.value * 0.22f).dp)
                 )
             }
         } else if (user.vipStarActive) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(x = 2.dp, y = 2.dp)
-                    .size((size.value * 0.42f).dp)
+                    .offset(x = 1.dp, y = 1.dp)
+                    .size((size.value * 0.38f).dp)
                     .clip(CircleShape)
-                    .background(CosmicDarkBg)
+                    .background(ringBg)
                     .border(1.dp, VipGold, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                PremiumStarBadgeImage(size = (size.value * 0.38f).dp)
+                PremiumStarBadgeImage(size = (size.value * 0.30f).dp)
             }
         }
     }
@@ -553,13 +510,13 @@ fun ReachBadge(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(999.dp),
         color = ReachCyan.copy(alpha = 0.12f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, ReachCyan.copy(alpha = 0.4f)),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, ReachCyan.copy(alpha = 0.35f)),
         modifier = modifier.testTag("reach_badge")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
@@ -568,11 +525,11 @@ fun ReachBadge(
                 tint = ReachCyanGlow,
                 modifier = Modifier.size(13.dp)
             )
-            Spacer(modifier = Modifier.width(3.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = "$reach Reach",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = ReachCyanGlow
             )
         }

@@ -8,6 +8,47 @@ enum class PostType {
     STORY
 }
 
+enum class PremiumStatusState {
+    TRIAL_ACTIVE,
+    TRIAL_EXPIRED,
+    EARNED_THROUGH_TASKS,
+    FREE_TIER
+}
+
+data class ProfileBadgeItem(
+    val id: String,
+    val name: String,
+    val description: String,
+    val iconEmoji: String,
+    val isEarned: Boolean,
+    val isVisible: Boolean
+)
+
+data class DailyProgressRecord(
+    val dateString: String,
+    val timestampMs: Long,
+    val fansCount: Int,
+    val fansGainedToday: Int,
+    val totalReach: Long,
+    val reachGainedToday: Long,
+    val streakDays: Int,
+    val completedTasksToday: Int,
+    val isPremiumEligible: Boolean
+)
+
+data class SocialField(
+    val value: String = "",
+    val isPublic: Boolean = false // Default all contact info and social links to PRIVATE
+)
+
+data class SocialLinksAndContact(
+    val instagram: SocialField = SocialField("", isPublic = false),
+    val linkedin: SocialField = SocialField("", isPublic = false),
+    val google: SocialField = SocialField("", isPublic = false),
+    val facebook: SocialField = SocialField("", isPublic = false),
+    val phoneNumber: SocialField = SocialField("", isPublic = false)
+)
+
 data class User(
     val id: String,
     val name: String,
@@ -21,7 +62,7 @@ data class User(
     val totalReach: Long = 0L,
     val streakDays: Int = 0,
     val vipStarActive: Boolean = false,
-    val vipStarExpiresInDays: Int = 60,
+    val vipStarExpiresInDays: Int = 20, // 20-day trial rule (cleaned up from conflicting 60-day constant)
     val isLaunchRewardClaimed: Boolean = false,
     val isCurrentUserFan: Boolean = false,
     val isFanOfCurrentUser: Boolean = false,
@@ -48,13 +89,184 @@ data class User(
     val isGuest: Boolean = false,
     val authProvider: String = "local",
     val phoneNumber: String? = null,
-    val email: String? = null
+    val email: String? = null,
+    val hiddenBadgeIds: List<String> = emptyList(),
+    val premiumTrialStartedAtMs: Long = 0L,
+    val premiumTrialExpiresAtMs: Long = 0L,
+    val premiumTasksEarnedExpiresAtMs: Long = 0L,
+    val premiumPaidExpiresAtMs: Long = 0L,
+    val premiumMemberSinceMs: Long = 0L,
+    val premiumSource: String = "NONE", // "PAID", "TASKS", "TRIAL", "NONE"
+    val isOnline: Boolean = true,
+    val isRestricted: Boolean = false,
+    val isMuted: Boolean = false,
+    val privacySettings: UserPrivacySettings = UserPrivacySettings(),
+    val socialLinks: SocialLinksAndContact = SocialLinksAndContact(),
+    val lastSeenMs: Long = 0L,
+    val favouriteSong: AudioTrack? = null
 ) {
     val isFriend: Boolean
         get() = isCurrentUserFan && isFanOfCurrentUser
 
     val displayUsername: String
         get() = username.removePrefix("@")
+
+    fun isBadgeVisible(badgeId: String): Boolean = badgeId !in hiddenBadgeIds
+
+    fun getEarnedBadges(): List<ProfileBadgeItem> {
+        val list = mutableListOf<ProfileBadgeItem>()
+        if (vipStarActive) {
+            list.add(
+                ProfileBadgeItem(
+                    id = "vip_star",
+                    name = "Premium Star Badge",
+                    description = "Earned via tasks or active premium trial",
+                    iconEmoji = "🌟",
+                    isEarned = true,
+                    isVisible = isBadgeVisible("vip_star")
+                )
+            )
+        }
+        if (isCreator) {
+            list.add(
+                ProfileBadgeItem(
+                    id = "creator",
+                    name = "Creator Badge",
+                    description = "Recognized creator publishing content",
+                    iconEmoji = "🎨",
+                    isEarned = true,
+                    isVisible = isBadgeVisible("creator")
+                )
+            )
+        }
+        if (isVerified) {
+            list.add(
+                ProfileBadgeItem(
+                    id = "verified",
+                    name = "Verified Creator",
+                    description = "Platform-verified creator identity",
+                    iconEmoji = "✓",
+                    isEarned = true,
+                    isVisible = isBadgeVisible("verified")
+                )
+            )
+        }
+        if (isDeveloper) {
+            list.add(
+                ProfileBadgeItem(
+                    id = "developer",
+                    name = "Developer Badge",
+                    description = "Official platform engineer & builder",
+                    iconEmoji = "⚡",
+                    isEarned = true,
+                    isVisible = isBadgeVisible("developer")
+                )
+            )
+        }
+        if (streakDays >= 3) {
+            list.add(
+                ProfileBadgeItem(
+                    id = "streak_badge",
+                    name = "Streak Champion ($streakDays Days)",
+                    description = "Earned through continuous daily creator activity",
+                    iconEmoji = "🔥",
+                    isEarned = true,
+                    isVisible = isBadgeVisible("streak_badge")
+                )
+            )
+        }
+        if (totalReach >= 100L) {
+            list.add(
+                ProfileBadgeItem(
+                    id = "reach_badge",
+                    name = "Reach Milestone (${totalReach}+ Reach)",
+                    description = "Audience reach milestone achieved",
+                    iconEmoji = "📈",
+                    isEarned = true,
+                    isVisible = isBadgeVisible("reach_badge")
+                )
+            )
+        }
+        return list
+    }
+
+    fun isPremiumActive(): Boolean {
+        if (isOwner) return true
+        if (!vipStarActive) return false
+        val now = System.currentTimeMillis()
+        val expiry = getPremiumExpiryTimestamp()
+        return if (expiry > 0L) now < expiry else vipStarExpiresInDays > 0
+    }
+
+    fun getPremiumStartTimestamp(): Long {
+        if (premiumMemberSinceMs > 0L) return premiumMemberSinceMs
+        if (premiumTrialStartedAtMs > 0L) return premiumTrialStartedAtMs
+        val expiry = getPremiumExpiryTimestamp()
+        val durationMs = java.util.concurrent.TimeUnit.DAYS.toMillis(vipStarExpiresInDays.toLong().coerceAtLeast(20L))
+        return if (expiry > durationMs) expiry - durationMs else System.currentTimeMillis()
+    }
+
+    fun getPremiumExpiryTimestamp(): Long {
+        val now = System.currentTimeMillis()
+        return when (premiumSource) {
+            "PAID" -> if (premiumPaidExpiresAtMs > 0L) premiumPaidExpiresAtMs else (now + java.util.concurrent.TimeUnit.DAYS.toMillis(vipStarExpiresInDays.toLong().coerceAtLeast(30L)))
+            "TASKS" -> if (premiumTasksEarnedExpiresAtMs > 0L) premiumTasksEarnedExpiresAtMs else (now + java.util.concurrent.TimeUnit.DAYS.toMillis(vipStarExpiresInDays.toLong().coerceAtLeast(20L)))
+            "TRIAL" -> if (premiumTrialExpiresAtMs > 0L) premiumTrialExpiresAtMs else (now + java.util.concurrent.TimeUnit.DAYS.toMillis(vipStarExpiresInDays.toLong().coerceAtLeast(20L)))
+            else -> {
+                if (premiumTrialExpiresAtMs > 0L) premiumTrialExpiresAtMs
+                else if (premiumTasksEarnedExpiresAtMs > 0L) premiumTasksEarnedExpiresAtMs
+                else if (premiumPaidExpiresAtMs > 0L) premiumPaidExpiresAtMs
+                else if (vipStarActive) now + java.util.concurrent.TimeUnit.DAYS.toMillis(vipStarExpiresInDays.toLong().coerceAtLeast(1L))
+                else 0L
+            }
+        }
+    }
+
+    fun getPremiumRemainingDays(): Int {
+        if (isOwner) return 365
+        val expiry = getPremiumExpiryTimestamp()
+        val now = System.currentTimeMillis()
+        if (expiry > now) {
+            val days = java.util.concurrent.TimeUnit.MILLISECONDS.toDays(expiry - now).toInt()
+            return days.coerceAtLeast(1)
+        }
+        return if (vipStarActive) vipStarExpiresInDays.coerceAtLeast(0) else 0
+    }
+
+    fun getFormattedPremiumMemberSince(): String {
+        val ts = getPremiumStartTimestamp()
+        val sdf = java.text.SimpleDateFormat("dd MMMM yyyy", java.util.Locale.US)
+        return sdf.format(java.util.Date(ts))
+    }
+
+    fun getFormattedPremiumExpiryDate(): String {
+        if (isOwner) return "Lifetime Access"
+        val ts = getPremiumExpiryTimestamp()
+        if (ts <= 0L) return "N/A"
+        val sdf = java.text.SimpleDateFormat("dd MMMM yyyy", java.util.Locale.US)
+        return sdf.format(java.util.Date(ts))
+    }
+
+    fun getPremiumMembershipTypeDisplay(): String {
+        return when (premiumSource) {
+            "PAID" -> "Paid Premium Member"
+            "TASKS" -> "Creator Tasks Earned Premium"
+            "TRIAL" -> "20-Day Free Premium Trial"
+            else -> if (isOwner) "Official Owner Premium" else "Premium Member"
+        }
+    }
+
+    fun getPremiumStatusState(): PremiumStatusState {
+        val now = System.currentTimeMillis()
+        return when {
+            premiumSource == "PAID" && (premiumPaidExpiresAtMs == 0L || now < premiumPaidExpiresAtMs) -> PremiumStatusState.TRIAL_ACTIVE
+            premiumSource == "TASKS" && (premiumTasksEarnedExpiresAtMs == 0L || now < premiumTasksEarnedExpiresAtMs) -> PremiumStatusState.EARNED_THROUGH_TASKS
+            premiumSource == "TRIAL" && (premiumTrialExpiresAtMs > 0L && now < premiumTrialExpiresAtMs) -> PremiumStatusState.TRIAL_ACTIVE
+            vipStarActive && (premiumTrialExpiresAtMs == 0L || now < premiumTrialExpiresAtMs) -> PremiumStatusState.TRIAL_ACTIVE
+            premiumTrialStartedAtMs > 0L || isLaunchRewardClaimed || premiumMemberSinceMs > 0L -> PremiumStatusState.TRIAL_EXPIRED
+            else -> PremiumStatusState.FREE_TIER
+        }
+    }
 }
 
 data class DraftPost(
@@ -65,7 +277,8 @@ data class DraftPost(
     val hashtags: List<String> = emptyList(),
     val mentions: List<String> = emptyList(),
     val mediaUri: String? = null,
-    val savedAtText: String = "Just now"
+    val savedAtText: String = "Just now",
+    val audioTrack: AudioTrack? = null
 )
 
 data class Comment(
@@ -77,7 +290,9 @@ data class Comment(
     val text: String,
     val timestampText: String = "Just now",
     val likesCount: Int = 0,
-    val isLiked: Boolean = false
+    val isLiked: Boolean = false,
+    val isPinned: Boolean = false,
+    val authorId: String = ""
 )
 
 data class AudioTrack(
@@ -87,7 +302,24 @@ data class AudioTrack(
     val durationSeconds: Int = 30,
     val category: String = "Trending",
     val licenseInfo: String = "StarPulse Creator Royalty-Free License",
-    val waveformPreview: List<Float> = listOf(0.3f, 0.6f, 0.9f, 0.5f, 0.8f, 0.4f, 0.7f, 0.95f, 0.6f, 0.4f, 0.8f, 0.5f)
+    val waveformPreview: List<Float> = listOf(0.3f, 0.6f, 0.9f, 0.5f, 0.8f, 0.4f, 0.7f, 0.95f, 0.6f, 0.4f, 0.8f, 0.5f),
+    val uriString: String? = null,
+    val isLocal: Boolean = false,
+    val isPlayable: Boolean = true,
+    val spotifyTrackId: String? = null,
+    val spotifyPreviewUrl: String? = null,
+    val spotifyExternalUrl: String? = null,
+    val isSpotifyTrack: Boolean = false,
+    val trimStartMs: Int = 0,
+    val trimEndMs: Int = 0,
+    val volume: Float = 1.0f,
+    val isMuted: Boolean = false,
+    val audioEffect: String = "Normal"
+)
+
+data class AiSourceCitation(
+    val title: String,
+    val url: String
 )
 
 data class AiChatMessage(
@@ -95,7 +327,70 @@ data class AiChatMessage(
     val text: String,
     val isUser: Boolean,
     val timestampText: String = "Just now",
-    val isThinking: Boolean = false
+    val isThinking: Boolean = false,
+    val sources: List<AiSourceCitation> = emptyList(),
+    val isGrounded: Boolean = false,
+    val searchQueries: List<String> = emptyList(),
+    val isError: Boolean = false,
+    val canRetry: Boolean = false,
+    val failedQuery: String? = null
+)
+
+data class ActivityRecommendation(
+    val friendId: String,
+    val friendName: String,
+    val friendUsername: String,
+    val friendAvatarRes: Int? = null,
+    val activityText: String, // e.g. "Your friend liked this reel", "Your friend commented on this post"
+    val activityType: String = "LIKE" // "LIKE", "COMMENT", "ENJOY"
+)
+
+enum class NoteAudience(val label: String, val iconEmoji: String) {
+    FANS_FRIENDS("Fans & Friends", "👥"),
+    PUBLIC("Worldwide / Public", "🌐"),
+    PRIVATE("Private (Only Me)", "🔒")
+}
+
+data class SocialNote(
+    val id: String,
+    val authorId: String,
+    val authorName: String,
+    val authorUsername: String,
+    val authorAvatarRes: Int? = null,
+    val authorAvatarUri: String? = null,
+    val authorHasVipStar: Boolean = false,
+    val text: String,
+    val musicTrack: AudioTrack? = null,
+    val audience: NoteAudience = NoteAudience.FANS_FRIENDS,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val timestampText: String = "Just now"
+)
+
+enum class StoryAudience(val label: String, val iconEmoji: String) {
+    FANS_FRIENDS("Fans & Friends", "👥"),
+    PUBLIC("Worldwide / Public", "🌐"),
+    PRIVATE("Private (Only Me)", "🔒")
+}
+
+data class StoryTextOverlay(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val text: String,
+    val colorHex: String = "#FFFFFF",
+    val fontSizeSp: Float = 22f,
+    val styleName: String = "Classic", // Classic, Bold, Neon, Typewriter, Cosmic
+    val alignment: String = "CENTER", // LEFT, CENTER, RIGHT
+    val backgroundStyle: String = "TRANSLUCENT", // NONE, TRANSLUCENT, SOLID
+    val xRatio: Float = 0.5f,
+    val yRatio: Float = 0.5f
+)
+
+data class StoryViewer(
+    val viewerId: String,
+    val viewerName: String,
+    val viewerUsername: String,
+    val viewerAvatarRes: Int? = null,
+    val viewerAvatarUri: String? = null,
+    val viewedAtMs: Long = System.currentTimeMillis()
 )
 
 data class Post(
@@ -104,6 +399,7 @@ data class Post(
     val authorName: String,
     val authorUsername: String,
     val authorAvatarRes: Int? = null,
+    val authorAvatarUri: String? = null,
     val authorHasVipStar: Boolean = false,
     val authorHasCreatorBadge: Boolean = false,
     val authorHasDeveloperBadge: Boolean = false,
@@ -112,6 +408,7 @@ data class Post(
     val hashtags: List<String> = emptyList(),
     val mentions: List<String> = emptyList(),
     val mediaRes: Int? = null,
+    val mediaUri: String? = null,
     val audioTrack: AudioTrack? = null,
     val videoDurationSeconds: Int = 0,
     val reachCount: Long,
@@ -125,24 +422,62 @@ data class Post(
     val isSaved: Boolean = false,
     val timestampText: String = "10m ago",
     val comments: List<Comment> = emptyList(),
-    val isPinned: Boolean = false
-)
+    val isPinned: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val activityRecommendation: ActivityRecommendation? = null,
+    val storyAudience: StoryAudience = StoryAudience.FANS_FRIENDS,
+    val storyTextOverlays: List<StoryTextOverlay> = emptyList(),
+    val storyMusicVolume: Float = 1.0f,
+    val storyOriginalAudioVolume: Float = 1.0f,
+    val isStoryOriginalMuted: Boolean = false,
+    val storyViewers: List<StoryViewer> = emptyList(),
+    val storyExpiresAtMs: Long = 0L,
+    val thumbnailUri: String? = null,
+    val videoCropAspect: String? = null,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L
+) {
+    val isStory: Boolean get() = type == PostType.STORY
+    val isStoryExpired: Boolean get() = isStory && storyExpiresAtMs > 0L && System.currentTimeMillis() > storyExpiresAtMs
+}
+
+val Post.tags: List<String> get() = hashtags
+val Post.mediaResId: Int? get() = mediaRes
+val Post.durationSeconds: Int get() = videoDurationSeconds
+val Post.isLikedByCurrentUser: Boolean get() = isLiked
+val Post.author: User
+    get() = User(
+        id = authorId,
+        name = authorName,
+        username = authorUsername,
+        bio = "",
+        vipStarActive = authorHasVipStar,
+        isCreator = authorHasCreatorBadge,
+        isDeveloper = authorHasDeveloperBadge
+    )
 
 enum class MessageStatus {
+    SENDING,
     SENT,
     DELIVERED,
-    READ
+    READ,
+    FAILED
 }
 
 data class Message(
     val id: String,
     val senderId: String,
-    val receiverId: String,
+    val receiverId: String = "",
     val text: String,
     val mediaRes: Int? = null,
+    val mediaUrl: String? = null,
+    val mediaType: String? = null,
     val sharedPostId: String? = null,
     val timestampText: String = "12:30 PM",
-    val status: MessageStatus = MessageStatus.READ
+    val status: MessageStatus = MessageStatus.READ,
+    val groupId: String? = null,
+    val senderName: String? = null,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 data class Conversation(
@@ -150,8 +485,26 @@ data class Conversation(
     val partner: User,
     val lastMessage: Message,
     val unreadCount: Int = 0,
-    val isOnline: Boolean = true
+    val isOnline: Boolean = true,
+    val isPinned: Boolean = false
 )
+
+data class GroupChat(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val iconEmoji: String = "👥",
+    val creatorId: String,
+    val adminIds: List<String> = emptyList(),
+    val memberIds: List<String> = emptyList(),
+    val lastMessage: Message? = null,
+    val unreadCount: Int = 0,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val isPinned: Boolean = false
+) {
+    fun isAdmin(userId: String): Boolean = userId == creatorId || userId in adminIds
+    fun isMember(userId: String): Boolean = userId in memberIds
+}
 
 data class TaskItem(
     val id: String,
@@ -188,12 +541,22 @@ enum class CallType {
 enum class CallStatus {
     IDLE,
     OUTGOING,
+    RINGING,
     INCOMING,
+    CONNECTING,
     ONGOING,
-    MISSED
+    MISSED,
+    DECLINED,
+    BUSY,
+    DISCONNECTED,
+    PERMISSION_DENIED,
+    SERVICE_UNCONFIGURED
 }
 
 data class ActiveCall(
+    val id: String = "call_${System.currentTimeMillis()}",
+    val callerId: String = "",
+    val receiverId: String = "",
     val partner: User,
     val type: CallType,
     val status: CallStatus,
@@ -201,7 +564,8 @@ data class ActiveCall(
     val isMuted: Boolean = false,
     val isSpeaker: Boolean = true,
     val isCameraOn: Boolean = true,
-    val isFrontCamera: Boolean = true
+    val isFrontCamera: Boolean = true,
+    val statusMessage: String? = null
 )
 
 data class LiveChatMessage(
@@ -229,15 +593,51 @@ data class LiveStream(
     val isChatMuted: Boolean = false
 )
 
+data class UserPrivacySettings(
+    val isPrivateAccount: Boolean = false,
+    val whoCanMessageMe: String = "EVERYONE", // "EVERYONE", "FRIENDS_FANS", "NOBODY"
+    val whoCanComment: String = "EVERYONE",   // "EVERYONE", "FRIENDS_FANS", "NOBODY"
+    val showOnlineStatus: Boolean = true,
+    val sendReadReceipts: Boolean = true,
+    val filterSensitiveContent: Boolean = true
+)
+
+enum class ReportCategory(val title: String, val description: String) {
+    SPAM("Spam or Misleading", "Repeated, automated, or deceptive commercial content"),
+    HARASSMENT("Harassment or Bullying", "Targeted harassment, hateful speech, or personal attacks"),
+    INAPPROPRIATE("Inappropriate or Adult Content", "Sexually suggestive, explicit, or nudity content"),
+    VIOLENCE("Violence or Dangerous Acts", "Physical violence, threats, harm, or dangerous activities"),
+    SCAMS("Scams or Financial Fraud", "Phishing, fake giveaways, or deceptive financial schemes"),
+    COPYRIGHT("Intellectual Property Violation", "Unattributed or stolen copyrighted content"),
+    IMPERSONATION("Impersonation or Fake Identity", "Pretending to be someone else or creating fake accounts"),
+    OTHER("Other Issue", "Other issues violating AKASH SOCIAL community safety policies")
+}
+
 data class ReportItem(
     val id: String,
-    val targetType: String, // "USER" or "POST"
+    val targetType: String, // "PROFILE", "POST", "REEL", "COMMENT", "MESSAGE"
     val targetId: String,
     val targetTitle: String,
     val reason: String,
+    val details: String = "",
+    val reporterId: String = "",
     val reporterUsername: String = "@community_member",
+    val targetAuthorId: String = "",
     val timestampText: String = "Just now",
-    val statusText: String = "Pending Review"
+    val timestampMs: Long = System.currentTimeMillis(),
+    val statusText: String = "Pending Review",
+    val actionTaken: String? = null
+)
+
+data class ModerationActionItem(
+    val id: String,
+    val reportId: String,
+    val targetType: String,
+    val targetId: String,
+    val actionType: String, // "DISMISSED", "CONTENT_REMOVED", "USER_WARNED", "USER_SUSPENDED"
+    val reason: String,
+    val moderatorId: String = "admin_akash",
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 enum class NotifType {
@@ -250,12 +650,28 @@ enum class NotifType {
     VIP_STAR,
     LIKE,
     COMMENT,
+    COMMENT_REPLY,
+    MENTION,
     CALL_MISSED,
+    INCOMING_CALL,
     LIVE_STARTED,
     DIRECT_MESSAGE,
+    GROUP_MESSAGE,
     TASK_REWARD,
-    SECURITY_ALERT
+    SECURITY_ALERT,
+    SYSTEM_ANNOUNCEMENT
 }
+
+data class NotificationPreferences(
+    val fansAndSocial: Boolean = true,
+    val likesAndComments: Boolean = true,
+    val tasksAndRewards: Boolean = true,
+    val liveNotifications: Boolean = true,
+    val systemAnnouncements: Boolean = true,
+    val directMessages: Boolean = true,
+    val callAlerts: Boolean = true,
+    val showMessagePreviews: Boolean = true
+)
 
 data class NotificationItem(
     val id: String,
@@ -265,9 +681,12 @@ data class NotificationItem(
     val timestampText: String,
     val actorUser: User? = null,
     val postId: String? = null,
+    val liveId: String? = null,
+    val taskId: String? = null,
     val isRead: Boolean = false,
     val recipientUserId: String = "",
-    val threshold: Int = 0
+    val threshold: Int = 0,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
 )
 
 data class AdminUpdateItem(
@@ -300,17 +719,22 @@ data class CreatorSpotlight(
 )
 
 data class UpdateManifest(
-    val latestVersionName: String = "1.1.0",
-    val latestVersionCode: Int = 2,
+    val latestVersionName: String = "2.1.0",
+    val latestVersionCode: Int = 3,
     val apkDownloadUrl: String = "https://ais-pre-nbduqyjp2ctwlyv7a2wxcb-764182476745.asia-southeast1.run.app/AKASH_SOCIAL_NAGOD.apk",
-    val releaseNotes: String = "• Premium Purple & Magenta Glassmorphism Authentication UI\n• Fast account creation requiring only Username & Password\n• Instant multi-account switching on one device\n• Skeleton / Shimmer loading states for Feed and Profile\n• Automatic in-app update checker with verified release notes\n• Community Activity pop-up notifications with user consent",
+    val releaseNotes: String = "• Verified 20-day creator starter trial & automatic tasks\n• Fans (100) & Reach (1,000) automated renewal recognition\n• Genuine cloud data persistence & background APK update checker",
     val minSupportedVersionCode: Int = 1,
     val isMandatory: Boolean = false,
+    val updateEnabled: Boolean = true,
     val apkChecksum: String? = "sha256:7b91c01e5df"
 )
 
 sealed class UpdateCheckResult {
-    data class Available(val manifest: UpdateManifest) : UpdateCheckResult()
+    data class Available(
+        val manifest: UpdateManifest,
+        val currentVersionName: String = "1.0.0",
+        val currentVersionCode: Int = 1
+    ) : UpdateCheckResult()
     object Latest : UpdateCheckResult()
     data class Error(val message: String) : UpdateCheckResult()
 }
@@ -327,5 +751,54 @@ data class CommunityActivityEvent(
     val isDemo: Boolean = true,
     val timestampMs: Long = System.currentTimeMillis()
 )
+
+enum class ExploreFilterMode(val label: String) {
+    FOR_YOU("For You"),
+    TRENDING("Trending"),
+    LATEST("Latest"),
+    REELS("Reels")
+}
+
+data class SearchResults(
+    val query: String = "",
+    val creators: List<User> = emptyList(),
+    val posts: List<Post> = emptyList(),
+    val reels: List<Post> = emptyList(),
+    val categories: List<String> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+) {
+    val totalCount: Int
+        get() = creators.size + posts.size + reels.size + categories.size
+
+    val isEmpty: Boolean
+        get() = query.isNotBlank() && totalCount == 0 && !isLoading
+}
+
+enum class VideoCropAspect(val label: String, val ratio: Float?) {
+    ORIGINAL("Original", null),
+    VERTICAL_9_16("9:16 Reel", 9f / 16f),
+    SQUARE_1_1("1:1 Square", 1f),
+    PORTRAIT_4_5("4:5 Portrait", 4f / 5f)
+}
+
+data class ImportedVideoMedia(
+    val localUri: String,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val width: Int,
+    val height: Int,
+    val thumbnailPaths: List<String> = emptyList(),
+    val selectedThumbnailPath: String? = null,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = durationMs,
+    val cropAspect: VideoCropAspect = VideoCropAspect.ORIGINAL,
+    val isMuted: Boolean = false,
+    val remoteMediaUrl: String? = null,
+    val remoteThumbnailUrl: String? = null
+)
+
 
 

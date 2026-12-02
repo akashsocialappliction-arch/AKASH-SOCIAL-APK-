@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,11 +45,12 @@ import com.example.ui.theme.*
 fun LoginScreen(
     onLoginSuccess: (User) -> Unit,
     onLoginWithUsernamePassword: (username: String, password: String, rememberMe: Boolean) -> Result<User>,
-    onRegisterWithUsernamePassword: (username: String, password: String) -> Result<User>,
+    onRegisterWithUsernamePassword: (username: String, password: String, selectedCategories: List<String>) -> Result<User>,
     isUsernameAvailable: (username: String) -> Boolean,
     onExploreAsGuest: () -> Unit,
     onContinueWithGoogle: () -> Unit,
     onContinueWithPhone: (phone: String, otp: String) -> Unit,
+    initialUsername: String = "",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -58,12 +60,18 @@ fun LoginScreen(
     var authMode by remember { mutableStateOf(0) }
 
     // Form inputs
-    var usernameInput by remember { mutableStateOf("") }
+    var usernameInput by remember { mutableStateOf(initialUsername) }
     var passwordInput by remember { mutableStateOf("") }
     var confirmPasswordInput by remember { mutableStateOf("") }
     var isPasswordVisible by remember { mutableStateOf(false) }
     var isConfirmPasswordVisible by remember { mutableStateOf(false) }
     var rememberMe by remember { mutableStateOf(true) }
+
+    // Supported Creator Categories for registration
+    val supportedCategories = remember {
+        listOf("Technology", "Art & Creativity", "Comedy", "Music & Audio", "Dance & Fitness", "Lifestyle")
+    }
+    var selectedCategory by remember { mutableStateOf("Technology") }
 
     // State handling
     var isLoading by remember { mutableStateOf(false) }
@@ -79,23 +87,12 @@ fun LoginScreen(
         } else null
     }
 
-    // Professional purple, blue, and magenta gradient background
+    // Refined deep obsidian-indigo atmospheric backdrop
     val backgroundBrush = Brush.verticalGradient(
         colors = listOf(
-            Color(0xFF2E0854), // Deep Purple
-            Color(0xFF1E1B4B), // Midnight Indigo
-            Color(0xFF0F172A), // Dark Slate
-            Color(0xFF3B0764), // Rich Magenta
-            Color(0xFF111827)  // Deep Charcoal
-        )
-    )
-
-    // Glassmorphism border brush
-    val glassBorderBrush = Brush.horizontalGradient(
-        colors = listOf(
-            Color(0xFFC026D3).copy(alpha = 0.7f), // Bright Magenta
-            Color(0xFF6366F1).copy(alpha = 0.8f), // Electric Indigo
-            Color(0xFF06B6D4).copy(alpha = 0.7f)  // Cyan glow
+            Color(0xFF0B0F1A),
+            Color(0xFF13192B),
+            Color(0xFF0A0D16)
         )
     )
 
@@ -108,25 +105,26 @@ fun LoginScreen(
             .testTag("premium_login_screen"),
         contentAlignment = Alignment.Center
     ) {
-        // Decorative glowing background circles for realistic glassmorphism depth
+        // Subtle editorial ambient glow
         Box(
             modifier = Modifier
-                .offset(x = (-90).dp, y = (-180).dp)
-                .size(240.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF9333EA).copy(alpha = 0.22f))
-        )
-        Box(
-            modifier = Modifier
-                .offset(x = 100.dp, y = 140.dp)
-                .size(260.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF2563EB).copy(alpha = 0.20f))
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(280.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            StarPrimary.copy(alpha = 0.16f),
+                            Color.Transparent
+                        )
+                    )
+                )
         )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .widthIn(max = 520.dp)
                 .padding(horizontal = 20.dp, vertical = 16.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -139,58 +137,56 @@ fun LoginScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFFC026D3), Color(0xFF6366F1))
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StarPrimary.copy(alpha = 0.2f),
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, StarPrimaryLight.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(46.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Stars,
-                        contentDescription = "Logo",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Stars,
+                            contentDescription = "Logo",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "AKASH SOCIAL",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
-                            letterSpacing = 1.sp
+                            letterSpacing = 0.8.sp
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "👑",
-                            fontSize = 16.sp
+                        Icon(
+                            imageVector = Icons.Filled.Verified,
+                            contentDescription = null,
+                            tint = ReachCyanGlow,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                     Text(
                         text = "NAGOD CREATOR PLATFORM",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = ReachCyanGlow,
-                        letterSpacing = 1.2.sp
+                        letterSpacing = 1.4.sp
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Modern Glassmorphism Card
+            // Elevated Editorial Surface Card
             Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = Color(0xFF1E1B4B).copy(alpha = 0.65f), // Translucent glass effect
-                border = androidx.compose.foundation.BorderStroke(1.5.dp, glassBorderBrush),
-                tonalElevation = 12.dp,
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF141926).copy(alpha = 0.94f),
+                border = androidx.compose.foundation.BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("glassmorphism_login_card")
@@ -205,17 +201,18 @@ fun LoginScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF0F172A).copy(alpha = 0.8f))
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0B0E17))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
                             .padding(4.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(9.dp))
                                 .background(
-                                    if (authMode == 0) Brush.horizontalGradient(listOf(Color(0xFF8B5CF6), Color(0xFF6366F1)))
-                                    else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                                    if (authMode == 0) StarPrimary
+                                    else Color.Transparent
                                 )
                                 .clickable {
                                     authMode = 0
@@ -226,8 +223,9 @@ fun LoginScreen(
                         ) {
                             Text(
                                 text = "LOG IN",
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp,
                                 color = if (authMode == 0) Color.White else Color.White.copy(alpha = 0.6f)
                             )
                         }
@@ -235,10 +233,10 @@ fun LoginScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(9.dp))
                                 .background(
-                                    if (authMode == 1) Brush.horizontalGradient(listOf(Color(0xFFC026D3), Color(0xFF8B5CF6)))
-                                    else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                                    if (authMode == 1) StarPrimary
+                                    else Color.Transparent
                                 )
                                 .clickable {
                                     authMode = 1
@@ -249,8 +247,9 @@ fun LoginScreen(
                         ) {
                             Text(
                                 text = "CREATE ACCOUNT",
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp,
                                 color = if (authMode == 1) Color.White else Color.White.copy(alpha = 0.6f)
                             )
                         }
@@ -475,6 +474,50 @@ fun LoginScreen(
                         )
                     }
 
+                    // Creator Category Selection for Registration (Requirement 2)
+                    if (authMode == 1) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Select Primary Creator Focus:",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White.copy(alpha = 0.9f)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            supportedCategories.take(3).forEach { cat ->
+                                val isSelected = selectedCategory == cat
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { selectedCategory = cat },
+                                    label = { Text(cat, fontSize = 10.5.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            supportedCategories.drop(3).take(3).forEach { cat ->
+                                val isSelected = selectedCategory == cat
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { selectedCategory = cat },
+                                    label = { Text(cat, fontSize = 10.5.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(10.dp))
 
                     // Remember Me & Forgot Password (in Login mode)
@@ -516,9 +559,10 @@ fun LoginScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Prominent LOGIN / CREATE ACCOUNT Button
+                    // Prominent LOGIN / CREATE ACCOUNT Button with Double-Tap Prevention
                     Button(
                         onClick = {
+                            if (isLoading) return@Button
                             focusManager.clearFocus()
                             val user = cleanUsername
                             val pass = passwordInput
@@ -562,7 +606,7 @@ fun LoginScreen(
                                 }
 
                                 isLoading = true
-                                val result = onRegisterWithUsernamePassword(user, pass)
+                                val result = onRegisterWithUsernamePassword(user, pass, listOf(selectedCategory))
                                 isLoading = false
                                 result.fold(
                                     onSuccess = { createdUser ->
@@ -576,9 +620,9 @@ fun LoginScreen(
                             }
                         },
                         enabled = !isLoading,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (authMode == 0) StarPrimary else Color(0xFFC026D3)
+                            containerColor = StarPrimary
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -655,7 +699,12 @@ fun LoginScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // FAQ Section: Compatibility, Security & Updates
+            LoginFaqSection()
+
+            Spacer(modifier = Modifier.height(20.dp))
 
             // Footer / Security note
             Text(
@@ -702,3 +751,126 @@ fun LoginScreen(
         )
     }
 }
+
+/**
+ * Clean Glassmorphism FAQ Section addressing Compatibility, Security & Updates
+ */
+@Composable
+fun LoginFaqSection(modifier: Modifier = Modifier) {
+    var isExpandedAll by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF141926).copy(alpha = 0.92f),
+        border = androidx.compose.foundation.BorderStroke(
+            0.75.dp,
+            Color.White.copy(alpha = 0.14f)
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("login_faq_section")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { isExpandedAll = !isExpandedAll },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                        contentDescription = null,
+                        tint = StarPrimaryLight,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Common Questions & FAQs",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = Color.White
+                    )
+                }
+                Icon(
+                    imageVector = if (isExpandedAll) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    tint = StarPrimaryLight
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Compatibility • Security • App Updates",
+                fontSize = 11.sp,
+                color = Color.White.copy(alpha = 0.7f)
+            )
+
+            AnimatedVisibility(visible = isExpandedAll) {
+                Column(
+                    modifier = Modifier.padding(top = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LoginFaqItem(
+                        icon = Icons.Filled.PhoneAndroid,
+                        title = "Device Compatibility",
+                        description = "AKASH SOCIAL is optimized for Android 7.0 (API 24) to Android 14+ (API 34+). Designed to run fluidly on any Android smartphone with lightweight resource usage (~45MB) and CameraX vertical video acceleration."
+                    )
+                    LoginFaqItem(
+                        icon = Icons.Filled.Security,
+                        title = "Login & Session Security",
+                        description = "Your password is encrypted using salted SHA-256 cryptographic hashing. Passwords are never saved in plaintext. Registered sessions are protected in private device storage so you remain logged in across launches. You can log out safely anytime from Profile."
+                    )
+                    LoginFaqItem(
+                        icon = Icons.Filled.SystemUpdate,
+                        title = "Updates & Preserving Data",
+                        description = "Our built-in update verification engine notifies you when official APK releases are available from Owner Akash. You can update immediately or snooze with 'Later'. All your posts, Reels, fans, friends, and streaks are safely preserved."
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoginFaqItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    description: String
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF0F172A).copy(alpha = 0.75f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = ReachCyanGlow,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    color = Color.White
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = description,
+                fontSize = 11.5.sp,
+                color = Color.White.copy(alpha = 0.8f),
+                lineHeight = 16.sp
+            )
+        }
+    }
+}
+

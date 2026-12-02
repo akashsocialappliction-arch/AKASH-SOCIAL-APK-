@@ -11,7 +11,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
-// Refined Material 3 Dark Color Scheme (Professional Slate / Deep Blue)
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
+
+// Refined Material 3 Dark Color Scheme (Editorial Obsidian / Deep Slate)
 private val DarkColorScheme = darkColorScheme(
     primary = StarPrimaryLight,
     onPrimary = Color.White,
@@ -31,11 +35,16 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = CosmicDarkText,
     surfaceVariant = CosmicDarkCard,
     onSurfaceVariant = CosmicDarkTextMuted,
+    surfaceContainerLowest = Color(0xFF070A10),
+    surfaceContainerLow = Color(0xFF0F141F),
+    surfaceContainer = CosmicDarkSurface,
+    surfaceContainerHigh = CosmicDarkCard,
+    surfaceContainerHighest = Color(0xFF202A3D),
     outline = CosmicDarkBorder,
-    outlineVariant = Color(0xFF1E283D)
+    outlineVariant = Color(0xFF1C2536)
 )
 
-// Refined Material 3 Light Color Scheme (Crisp Minimalist Studio)
+// Refined Material 3 Light Color Scheme (Crisp Editorial Daylight)
 private val LightColorScheme = lightColorScheme(
     primary = StarPrimary,
     onPrimary = Color.White,
@@ -55,8 +64,21 @@ private val LightColorScheme = lightColorScheme(
     onSurface = LightText,
     surfaceVariant = LightCard,
     onSurfaceVariant = LightTextMuted,
+    surfaceContainerLowest = LightSurface,
+    surfaceContainerLow = Color(0xFFF8FAFC),
+    surfaceContainer = LightCard,
+    surfaceContainerHigh = Color(0xFFE9EEF5),
+    surfaceContainerHighest = Color(0xFFE2E8F0),
     outline = LightBorder,
-    outlineVariant = Color(0xFFCBD5E1)
+    outlineVariant = Color(0xFFE5EAF2)
+)
+
+val StarPulseShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable
@@ -77,6 +99,7 @@ fun StarPulseTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
+        shapes = StarPulseShapes,
         content = content
     )
 }

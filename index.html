@@ -81,6 +81,7 @@
             text-align: center;
             box-shadow: var(--card-shadow);
             position: relative;
+            animation: containerFadeIn 0.65s cubic-bezier(0.16, 1, 0.3, 1) both;
         }
 
         /* Top Bar: Brand Tag and Theme Toggle Switch */
@@ -353,6 +354,194 @@
             margin-bottom: 4px;
         }
 
+        /* Compatibility Check Card */
+        .compatibility-card {
+            text-align: left;
+            background: var(--instructions-bg);
+            border: 1px solid var(--instructions-border);
+            border-radius: 16px;
+            padding: 16px;
+            margin-bottom: 14px;
+        }
+
+        .compatibility-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .compatibility-title-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .compatibility-title {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--text-primary);
+            text-transform: uppercase;
+            letter-spacing: 0.6px;
+        }
+
+        .compat-summary-pill {
+            font-size: 10.5px;
+            font-weight: 700;
+            padding: 3px 8px;
+            border-radius: 999px;
+            border: 1px solid transparent;
+        }
+
+        .compat-summary-pill.pass {
+            background: rgba(16, 185, 129, 0.14);
+            color: #10B981;
+            border-color: rgba(16, 185, 129, 0.32);
+        }
+
+        .compat-summary-pill.warn {
+            background: rgba(245, 158, 11, 0.14);
+            color: #F59E0B;
+            border-color: rgba(245, 158, 11, 0.35);
+        }
+
+        .compat-summary-pill.fail {
+            background: rgba(239, 68, 68, 0.14);
+            color: #EF4444;
+            border-color: rgba(239, 68, 68, 0.35);
+        }
+
+        .compat-summary-pill.checking {
+            background: var(--badge-bg);
+            color: var(--badge-color);
+            border-color: var(--badge-border);
+        }
+
+        .compat-recheck-btn {
+            background: var(--secondary-btn-bg);
+            color: var(--secondary-btn-text);
+            border: 1px solid var(--secondary-btn-border);
+            border-radius: 10px;
+            padding: 5px 10px;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+
+        .compat-recheck-btn:hover {
+            border-color: var(--primary-accent);
+        }
+
+        .compatibility-list {
+            list-style: none;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .compat-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            padding: 9px 10px;
+            border-radius: 12px;
+            background: var(--secondary-btn-bg);
+            border: 1px solid var(--instructions-border);
+        }
+
+        .compat-status-dot {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 11px;
+            font-weight: 800;
+            flex-shrink: 0;
+            margin-top: 1px;
+        }
+
+        .compat-status-dot.pass {
+            background: rgba(16, 185, 129, 0.18);
+            color: #10B981;
+            border: 1px solid rgba(16, 185, 129, 0.4);
+        }
+
+        .compat-status-dot.warn {
+            background: rgba(245, 158, 11, 0.18);
+            color: #F59E0B;
+            border: 1px solid rgba(245, 158, 11, 0.4);
+        }
+
+        .compat-status-dot.fail {
+            background: rgba(239, 68, 68, 0.18);
+            color: #EF4444;
+            border: 1px solid rgba(239, 68, 68, 0.4);
+        }
+
+        .compat-status-dot.checking {
+            background: var(--badge-bg);
+            color: var(--badge-color);
+            border: 1px solid var(--badge-border);
+        }
+
+        .compat-item-body {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .compat-item-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 2px;
+        }
+
+        .compat-item-label {
+            font-size: 12.5px;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+
+        .compat-item-badge {
+            font-size: 10px;
+            font-weight: 700;
+            padding: 2px 7px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }
+
+        .compat-item-badge.pass {
+            background: rgba(16, 185, 129, 0.14);
+            color: #10B981;
+        }
+
+        .compat-item-badge.warn {
+            background: rgba(245, 158, 11, 0.14);
+            color: #F59E0B;
+        }
+
+        .compat-item-badge.fail {
+            background: rgba(239, 68, 68, 0.14);
+            color: #EF4444;
+        }
+
+        .compat-item-badge.checking {
+            background: var(--badge-bg);
+            color: var(--badge-color);
+        }
+
+        .compat-item-detail {
+            font-size: 11.5px;
+            color: var(--text-secondary);
+            line-height: 1.4;
+        }
+
         .footer {
             margin-top: 18px;
             font-size: 11px;
@@ -362,6 +551,23 @@
         @keyframes fadeIn {
             from { opacity: 0; transform: translateY(-4px); }
             to { opacity: 1; transform: translateY(0); }
+        }
+
+        @keyframes containerFadeIn {
+            from {
+                opacity: 0;
+                transform: translateY(14px) scale(0.985);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0) scale(1);
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .container {
+                animation: none;
+            }
         }
     </style>
 </head>
@@ -439,6 +645,18 @@
         <a href="/build-outputs/AKASH_SOCIAL_LATEST_UPDATED.apk" download="AKASH_SOCIAL_LATEST_UPDATED.apk" class="btn-secondary">
             Mirror Link: Direct APK (build-outputs)
         </a>
+
+        <!-- Dynamic Compatibility Check -->
+        <section class="compatibility-card" id="compatibilitySection" aria-live="polite">
+            <div class="compatibility-header">
+                <div class="compatibility-title-group">
+                    <h3 class="compatibility-title">🛡️ Compatibility Check</h3>
+                    <span id="compatSummaryPill" class="compat-summary-pill checking">Checking...</span>
+                </div>
+                <button type="button" id="compatRecheckBtn" class="compat-recheck-btn">↻ Re-check</button>
+            </div>
+            <ul id="compatibilityList" class="compatibility-list"></ul>
+        </section>
 
         <!-- Install Instructions -->
         <div class="instructions">
@@ -548,6 +766,250 @@
                 }
             }, 100);
         });
+
+        // 3. Dynamic Device Compatibility Check Implementation
+        const compatibilityList = document.getElementById('compatibilityList');
+        const compatSummaryPill = document.getElementById('compatSummaryPill');
+        const compatRecheckBtn = document.getElementById('compatRecheckBtn');
+
+        function formatBytes(bytes) {
+            if (bytes >= 1024 * 1024 * 1024) {
+                return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+            }
+            return Math.round(bytes / (1024 * 1024)) + ' MB';
+        }
+
+        async function detectOsRequirement() {
+            const ua = navigator.userAgent || '';
+            let platformName = (navigator.userAgentData && navigator.userAgentData.platform) || '';
+
+            // Android check
+            const androidMatch = ua.match(/Android\s+([0-9]+(?:\.[0-9]+)?)/i);
+            if (androidMatch || /Android/i.test(ua) || /Android/i.test(platformName)) {
+                if (androidMatch) {
+                    const major = parseInt(androidMatch[1].split('.')[0], 10);
+                    const verStr = androidMatch[1];
+                    if (major >= 7) {
+                        return {
+                            label: 'Operating System (Android 7.0+)',
+                            status: 'pass',
+                            badge: 'Compatible',
+                            detail: 'Android ' + verStr + ' detected — meets Android 7.0 (API 24) minimum.'
+                        };
+                    }
+                    return {
+                        label: 'Operating System (Android 7.0+)',
+                        status: 'fail',
+                        badge: 'Unsupported OS',
+                        detail: 'Android ' + verStr + ' detected — Android 7.0 (API 24) or higher is required.'
+                    };
+                }
+                return {
+                    label: 'Operating System (Android 7.0+)',
+                    status: 'warn',
+                    badge: 'Verify OS',
+                    detail: 'Android browser detected — confirm your device runs Android 7.0 or newer.'
+                };
+            }
+
+            if (/iPhone|iPad|iPod|iOS/i.test(ua) || /iOS/i.test(platformName)) {
+                platformName = 'iOS';
+            } else if (/Windows/i.test(ua) || /Windows/i.test(platformName)) {
+                platformName = 'Windows';
+            } else if (/Macintosh|Mac OS/i.test(ua) || /macOS/i.test(platformName)) {
+                platformName = 'macOS';
+            } else if (/CrOS/i.test(ua)) {
+                platformName = 'ChromeOS';
+            } else if (/Linux/i.test(ua)) {
+                platformName = 'Linux';
+            } else if (!platformName) {
+                platformName = 'Desktop/Web';
+            }
+
+            return {
+                label: 'Operating System (Android 7.0+)',
+                status: 'warn',
+                badge: 'Android Only',
+                detail: platformName + ' environment detected — download APK here and transfer to an Android 7.0+ phone to install.'
+            };
+        }
+
+        async function detectStorageRequirement() {
+            const MIN_REQUIRED_BYTES = 100 * 1024 * 1024; // 100 MB (25 MB APK + install cache)
+            if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+                try {
+                    const estimate = await navigator.storage.estimate();
+                    if (typeof estimate.quota === 'number' && estimate.quota > 0) {
+                        const available = Math.max(0, estimate.quota - (estimate.usage || 0));
+                        const formattedAvail = formatBytes(available);
+                        if (available >= MIN_REQUIRED_BYTES) {
+                            return {
+                                label: 'Storage Space (100 MB+ Free)',
+                                status: 'pass',
+                                badge: 'Sufficient',
+                                detail: formattedAvail + ' browser-accessible quota available for downloading ~25 MB APK.'
+                            };
+                        }
+                        return {
+                            label: 'Storage Space (100 MB+ Free)',
+                            status: 'fail',
+                            badge: 'Low Space',
+                            detail: 'Only ' + formattedAvail + ' quota remaining — free up at least 100 MB before installing.'
+                        };
+                    }
+                } catch (_err) {
+                    // Fall through to fallback notice
+                }
+            }
+
+            return {
+                label: 'Storage Space (100 MB+ Free)',
+                status: 'warn',
+                badge: 'Unverified',
+                detail: 'Browser storage estimate unavailable — ensure at least 100 MB free space on your device.'
+            };
+        }
+
+        async function detectArchitectureRequirement() {
+            const ua = navigator.userAgent || '';
+            let detectedArch = '';
+
+            if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function') {
+                try {
+                    const hints = await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness']);
+                    if (hints && hints.architecture) {
+                        detectedArch = hints.architecture + (hints.bitness ? ' (' + hints.bitness + '-bit)' : '');
+                    }
+                } catch (_err) {
+                    // Ignore hint failure
+                }
+            }
+
+            if (!detectedArch) {
+                if (/arm64|aarch64/i.test(ua)) {
+                    detectedArch = 'arm64-v8a';
+                } else if (/armv7|armeabi/i.test(ua)) {
+                    detectedArch = 'armeabi-v7a';
+                } else if (/x86_64|win64|x64|amd64/i.test(ua)) {
+                    detectedArch = 'x86_64';
+                } else if (/i686|x86/i.test(ua)) {
+                    detectedArch = 'x86';
+                }
+            }
+
+            return {
+                label: 'CPU & ABI Support',
+                status: 'pass',
+                badge: 'Universal',
+                detail: (detectedArch ? 'Detected ' + detectedArch + ' — ' : '') + 'Universal APK supports arm64-v8a, armeabi-v7a, x86, and x86_64.'
+            };
+        }
+
+        function detectNetworkRequirement() {
+            const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+            if (!navigator.onLine) {
+                return {
+                    label: 'Network Connection',
+                    status: 'fail',
+                    badge: 'Offline',
+                    detail: 'No active internet connection — reconnect to Wi-Fi or mobile data to fetch the APK.'
+                };
+            }
+
+            const speedTag = conn && conn.effectiveType ? ' (' + conn.effectiveType.toUpperCase() + ')' : '';
+            if (conn && conn.saveData) {
+                return {
+                    label: 'Network Connection',
+                    status: 'warn',
+                    badge: 'Data Saver',
+                    detail: 'Online' + speedTag + ' with Data Saver enabled — ~25 MB APK download may use cellular data.'
+                };
+            }
+
+            return {
+                label: 'Network Connection',
+                status: 'pass',
+                badge: 'Online',
+                detail: 'Online' + speedTag + ' — ready for direct ~25 MB APK download.'
+            };
+        }
+
+        function renderCompatibilityItems(items) {
+            const statusGlyph = {
+                pass: '✓',
+                warn: '!',
+                fail: '✕',
+                checking: '•'
+            };
+
+            compatibilityList.textContent = '';
+
+            items.forEach(function(item) {
+                const li = document.createElement('li');
+                li.className = 'compat-item';
+
+                const dot = document.createElement('span');
+                dot.className = 'compat-status-dot ' + item.status;
+                dot.setAttribute('aria-hidden', 'true');
+                dot.textContent = statusGlyph[item.status] || '•';
+
+                const body = document.createElement('div');
+                body.className = 'compat-item-body';
+
+                const top = document.createElement('div');
+                top.className = 'compat-item-top';
+
+                const label = document.createElement('span');
+                label.className = 'compat-item-label';
+                label.textContent = item.label;
+
+                const badge = document.createElement('span');
+                badge.className = 'compat-item-badge ' + item.status;
+                badge.textContent = item.badge;
+
+                const detail = document.createElement('p');
+                detail.className = 'compat-item-detail';
+                detail.textContent = item.detail;
+
+                top.appendChild(label);
+                top.appendChild(badge);
+                body.appendChild(top);
+                body.appendChild(detail);
+                li.appendChild(dot);
+                li.appendChild(body);
+
+                compatibilityList.appendChild(li);
+            });
+
+            const hasFail = items.some(function(i) { return i.status === 'fail'; });
+            const hasWarn = items.some(function(i) { return i.status === 'warn'; });
+
+            compatSummaryPill.className = 'compat-summary-pill ' + (hasFail ? 'fail' : (hasWarn ? 'warn' : 'pass'));
+            compatSummaryPill.textContent = hasFail
+                ? 'Action Needed'
+                : (hasWarn ? 'Review Notes' : 'All Checks Passed');
+        }
+
+        async function runCompatibilityCheck() {
+            compatSummaryPill.className = 'compat-summary-pill checking';
+            compatSummaryPill.textContent = 'Checking...';
+            compatRecheckBtn.disabled = true;
+
+            const results = await Promise.all([
+                detectOsRequirement(),
+                detectStorageRequirement(),
+                detectArchitectureRequirement(),
+                Promise.resolve(detectNetworkRequirement())
+            ]);
+
+            renderCompatibilityItems(results);
+            compatRecheckBtn.disabled = false;
+        }
+
+        compatRecheckBtn.addEventListener('click', runCompatibilityCheck);
+        window.addEventListener('online', runCompatibilityCheck);
+        window.addEventListener('offline', runCompatibilityCheck);
+        runCompatibilityCheck();
     </script>
 </body>
 </html>

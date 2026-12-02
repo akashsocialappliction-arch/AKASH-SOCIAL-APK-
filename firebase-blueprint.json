@@ -1,0 +1,68 @@
+{
+  "entities": {
+    "UserProfile": {
+      "collection": "users",
+      "scope": "public_authenticated_read_owner_write",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "name": { "type": "string", "required": true },
+        "username": { "type": "string", "required": true },
+        "bio": { "type": "string", "required": false },
+        "fansCount": { "type": "number", "required": true },
+        "friendsCount": { "type": "number", "required": true },
+        "postsCount": { "type": "number", "required": true },
+        "totalReach": { "type": "number", "required": true },
+        "streakDays": { "type": "number", "required": true },
+        "vipStarActive": { "type": "boolean", "required": true },
+        "premiumSource": { "type": "string", "required": true },
+        "premiumTrialExpiresAtMs": { "type": "number", "required": false },
+        "premiumTasksEarnedExpiresAtMs": { "type": "number", "required": false },
+        "updatedAt": { "type": "timestamp", "required": false }
+      }
+    },
+    "UserPrivateData": {
+      "collection": "users/{userId}/userData",
+      "scope": "owner_only",
+      "fields": {
+        "userId": { "type": "string", "required": true },
+        "completedTasks": { "type": "array", "required": false },
+        "earnedRewards": { "type": "array", "required": false },
+        "streakTokens": { "type": "number", "required": false },
+        "settings": { "type": "map", "required": false },
+        "updatedAt": { "type": "timestamp", "required": false }
+      }
+    },
+    "UserDraft": {
+      "collection": "users/{userId}/drafts",
+      "scope": "owner_only",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "authorId": { "type": "string", "required": true },
+        "type": { "type": "string", "required": true },
+        "caption": { "type": "string", "required": true },
+        "hashtags": { "type": "array", "required": false },
+        "mentions": { "type": "array", "required": false },
+        "mediaUri": { "type": "string", "required": false },
+        "savedAt": { "type": "timestamp", "required": false }
+      }
+    },
+    "Post": {
+      "collection": "posts",
+      "scope": "public_authenticated_read_author_write",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "authorId": { "type": "string", "required": true },
+        "authorName": { "type": "string", "required": true },
+        "authorUsername": { "type": "string", "required": true },
+        "caption": { "type": "string", "required": true },
+        "type": { "type": "string", "required": true },
+        "mediaUri": { "type": "string", "required": false },
+        "likesCount": { "type": "number", "required": true },
+        "commentsCount": { "type": "number", "required": true },
+        "sharesCount": { "type": "number", "required": true },
+        "viewsCount": { "type": "number", "required": true },
+        "createdAt": { "type": "timestamp", "required": false }
+      }
+    }
+  }
+}

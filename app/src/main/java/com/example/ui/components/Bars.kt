@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.MainTab
 import com.example.ui.theme.*
 
+import androidx.compose.ui.text.style.TextOverflow
+
 @Composable
 fun StarPulseTopBar(
     streakDays: Int,
@@ -30,7 +32,10 @@ fun StarPulseTopBar(
     unreadNotifications: Int,
     hasLiveStreams: Boolean,
     onStreakClick: () -> Unit,
-    onLiveClick: () -> Unit,
+    onLogoClick: (() -> Unit)? = null,
+    onPremiumClick: (() -> Unit)? = null,
+    isVipActive: Boolean = false,
+    onLiveClick: (() -> Unit)? = null,
     onNotificationsClick: () -> Unit,
     onMessagesClick: () -> Unit,
     onAdminClick: () -> Unit,
@@ -40,162 +45,200 @@ fun StarPulseTopBar(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
+        tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("starpulse_top_bar")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Brand Logo & Name
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onStreakClick() }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(
-                            brush = Brush.linearGradient(listOf(StarPrimary, ReachCyan))
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Star,
-                        contentDescription = "StarPulse",
-                        tint = VipGold,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "AKASH SOCIAL NAGOD",
-                        fontWeight = FontWeight.Black,
-                        fontSize = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
-            // Quick Actions: Streak, Live, Notifications, Messages, Menu
-            Row(
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Streak Chip
-                StreakChip(
-                    streakDays = streakDays,
-                    onClick = onStreakClick
-                )
-
-                // StarLive Portal Button
-                IconButton(
-                    onClick = onLiveClick,
-                    modifier = Modifier.testTag("top_bar_live_button")
+                // Brand Wordmark (compact, crisp, single-line)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { (onLogoClick ?: onStreakClick)() }
+                        .padding(end = 6.dp)
+                        .testTag("top_bar_brand_logo")
                 ) {
-                    Box {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                brush = Brush.linearGradient(listOf(StarPrimary, ReachCyan))
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            imageVector = Icons.Filled.Podcasts,
-                            contentDescription = "StarLive Streams",
-                            tint = if (hasLiveStreams) StreakFlameLight else MaterialTheme.colorScheme.onSurfaceVariant
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "AKASH SOCIAL",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
                         )
-                        if (hasLiveStreams) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .align(Alignment.TopEnd)
-                                    .clip(CircleShape)
-                                    .background(Color.Red)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "AKASH SOCIAL",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.2).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "NAGOD",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            letterSpacing = 1.1.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // Balanced Action Strip
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    StreakChip(
+                        streakDays = streakDays,
+                        onClick = onStreakClick
+                    )
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    val premiumAction = onPremiumClick ?: onStreakClick
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = VipGold.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(0.75.dp, VipGold.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { premiumAction() }
+                            .testTag("main_premium_entry_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PremiumStarBadgeImage(size = 13.dp)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isVipActive) "Pro" else "Pro",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = VipGold
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onNotificationsClick,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("top_bar_notifications_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (unreadNotifications > 0) {
+                                    Badge(
+                                        containerColor = StarPrimary,
+                                        contentColor = Color.White
+                                    ) {
+                                        Text(
+                                            text = if (unreadNotifications > 99) "99+" else unreadNotifications.toString(),
+                                            fontSize = 9.sp
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Notifications,
+                                contentDescription = "Notifications",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onMessagesClick,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("top_bar_messages_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (unreadMessages > 0) {
+                                    Badge(
+                                        containerColor = StreakFlame,
+                                        contentColor = Color.White
+                                    ) {
+                                        Text(
+                                            text = if (unreadMessages > 99) "99+" else unreadMessages.toString(),
+                                            fontSize = 9.sp
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChatBubbleOutline,
+                                contentDescription = "Direct Messages",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onAdminClick,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("top_bar_admin_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = "Admin & Continuous Improvement Center",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    if (onSettingsClick != null) {
+                        IconButton(
+                            onClick = onSettingsClick,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("top_bar_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "Settings & Updates",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
                 }
-
-                // Notifications
-                IconButton(
-                    onClick = onNotificationsClick,
-                    modifier = Modifier.testTag("top_bar_notifications_button")
-                ) {
-                    BadgedBox(
-                        badge = {
-                            if (unreadNotifications > 0) {
-                                Badge(
-                                    containerColor = StarPrimary,
-                                    contentColor = Color.White
-                                ) {
-                                    Text(unreadNotifications.toString())
-                                }
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Notifications,
-                            contentDescription = "Notifications",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                // Direct Messages
-                IconButton(
-                    onClick = onMessagesClick,
-                    modifier = Modifier.testTag("top_bar_messages_button")
-                ) {
-                    BadgedBox(
-                        badge = {
-                            if (unreadMessages > 0) {
-                                Badge(
-                                    containerColor = StreakFlame,
-                                    contentColor = Color.White
-                                ) {
-                                    Text(unreadMessages.toString())
-                                }
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ChatBubbleOutline,
-                            contentDescription = "Direct Messages",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                // Support & Admin Quick Dropdown Trigger
-                IconButton(
-                    onClick = onAdminClick,
-                    modifier = Modifier.testTag("top_bar_admin_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Tune,
-                        contentDescription = "Admin & Continuous Improvement Center",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (onSettingsClick != null) {
-                    IconButton(
-                        onClick = onSettingsClick,
-                        modifier = Modifier.testTag("top_bar_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Settings & Updates",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
             }
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
         }
     }
 }
@@ -206,111 +249,144 @@ fun StarPulseBottomBar(
     onTabSelected: (MainTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 6.dp,
-        modifier = modifier
-            .navigationBarsPadding()
-            .testTag("starpulse_bottom_navigation")
-    ) {
-        // HOME
-        NavigationBarItem(
-            selected = currentTab == MainTab.HOME,
-            onClick = { onTabSelected(MainTab.HOME) },
-            icon = {
-                Icon(
-                    imageVector = if (currentTab == MainTab.HOME) Icons.Filled.Home else Icons.Outlined.Home,
-                    contentDescription = "Home Feed"
-                )
-            },
-            label = { Text("Feed", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = StarPrimaryLight,
-                indicatorColor = StarPrimary.copy(alpha = 0.2f)
-            ),
-            modifier = Modifier.testTag("nav_home_tab")
+    Column(modifier = modifier.fillMaxWidth()) {
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant
         )
-
-        // DISCOVER
-        NavigationBarItem(
-            selected = currentTab == MainTab.DISCOVER,
-            onClick = { onTabSelected(MainTab.DISCOVER) },
-            icon = {
-                Icon(
-                    imageVector = if (currentTab == MainTab.DISCOVER) Icons.Filled.Explore else Icons.Outlined.Explore,
-                    contentDescription = "Discover"
-                )
-            },
-            label = { Text("Discover", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = ReachCyanGlow,
-                indicatorColor = ReachCyan.copy(alpha = 0.2f)
-            ),
-            modifier = Modifier.testTag("nav_discover_tab")
-        )
-
-        // CREATE (Prominent Creator Button)
-        NavigationBarItem(
-            selected = currentTab == MainTab.CREATE,
-            onClick = { onTabSelected(MainTab.CREATE) },
-            icon = {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(
-                            brush = Brush.linearGradient(
-                                listOf(StarPrimary, ReachCyan)
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            windowInsets = WindowInsets.navigationBars,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("starpulse_bottom_navigation")
+        ) {
+            NavigationBarItem(
+                selected = currentTab == MainTab.HOME,
+                onClick = { onTabSelected(MainTab.HOME) },
+                icon = {
                     Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = "Create Post or StarClip",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                        imageVector = if (currentTab == MainTab.HOME) Icons.Filled.Home else Icons.Outlined.Home,
+                        contentDescription = "Home Feed"
                     )
-                }
-            },
-            label = { Text("Create", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-            modifier = Modifier.testTag("nav_create_tab")
-        )
+                },
+                label = { Text("Feed", style = MaterialTheme.typography.labelSmall, fontWeight = if (currentTab == MainTab.HOME) FontWeight.Bold else FontWeight.Medium) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                ),
+                modifier = Modifier.testTag("nav_home_tab")
+            )
 
-        // TASKS & STREAKS
-        NavigationBarItem(
-            selected = currentTab == MainTab.TASKS,
-            onClick = { onTabSelected(MainTab.TASKS) },
-            icon = {
-                Icon(
-                    imageVector = if (currentTab == MainTab.TASKS) Icons.Filled.TaskAlt else Icons.Outlined.TaskAlt,
-                    contentDescription = "Tasks & Streaks"
-                )
-            },
-            label = { Text("Tasks", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = VipGold,
-                indicatorColor = VipGold.copy(alpha = 0.2f)
-            ),
-            modifier = Modifier.testTag("nav_tasks_tab")
-        )
+            NavigationBarItem(
+                selected = currentTab == MainTab.REELS,
+                onClick = { onTabSelected(MainTab.REELS) },
+                icon = {
+                    Icon(
+                        imageVector = if (currentTab == MainTab.REELS) Icons.Filled.SmartDisplay else Icons.Outlined.SmartDisplay,
+                        contentDescription = "Reels"
+                    )
+                },
+                label = { Text("Reels", style = MaterialTheme.typography.labelSmall, fontWeight = if (currentTab == MainTab.REELS) FontWeight.Bold else FontWeight.Medium) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                ),
+                modifier = Modifier.testTag("nav_reels_tab")
+            )
 
-        // PROFILE
-        NavigationBarItem(
-            selected = currentTab == MainTab.PROFILE,
-            onClick = { onTabSelected(MainTab.PROFILE) },
-            icon = {
-                Icon(
-                    imageVector = if (currentTab == MainTab.PROFILE) Icons.Filled.Person else Icons.Outlined.Person,
-                    contentDescription = "Creator Profile"
-                )
-            },
-            label = { Text("Profile", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = StarPrimaryLight,
-                indicatorColor = StarPrimary.copy(alpha = 0.2f)
-            ),
-            modifier = Modifier.testTag("nav_profile_tab")
-        )
+            NavigationBarItem(
+                selected = currentTab == MainTab.CREATE,
+                onClick = { onTabSelected(MainTab.CREATE) },
+                icon = {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (currentTab == MainTab.CREATE) {
+                                    Brush.linearGradient(listOf(StarPrimary, ReachCyan))
+                                } else {
+                                    Brush.linearGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                                        )
+                                    )
+                                }
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (currentTab == MainTab.CREATE) Color.Transparent else MaterialTheme.colorScheme.outline,
+                                shape = RoundedCornerShape(10.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Create Post or StarClip",
+                            tint = if (currentTab == MainTab.CREATE) Color.White else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                },
+                label = { Text("Create", style = MaterialTheme.typography.labelSmall, fontWeight = if (currentTab == MainTab.CREATE) FontWeight.Bold else FontWeight.Medium) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Color.White,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurface,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    indicatorColor = Color.Transparent
+                ),
+                modifier = Modifier.testTag("nav_create_tab")
+            )
+
+            NavigationBarItem(
+                selected = currentTab == MainTab.DISCOVER,
+                onClick = { onTabSelected(MainTab.DISCOVER) },
+                icon = {
+                    Icon(
+                        imageVector = if (currentTab == MainTab.DISCOVER) Icons.Filled.Explore else Icons.Outlined.Explore,
+                        contentDescription = "Discover"
+                    )
+                },
+                label = { Text("Explore", style = MaterialTheme.typography.labelSmall, fontWeight = if (currentTab == MainTab.DISCOVER) FontWeight.Bold else FontWeight.Medium) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                ),
+                modifier = Modifier.testTag("nav_discover_tab")
+            )
+
+            NavigationBarItem(
+                selected = currentTab == MainTab.PROFILE,
+                onClick = { onTabSelected(MainTab.PROFILE) },
+                icon = {
+                    Icon(
+                        imageVector = if (currentTab == MainTab.PROFILE) Icons.Filled.Person else Icons.Outlined.Person,
+                        contentDescription = "Creator Profile"
+                    )
+                },
+                label = { Text("Profile", style = MaterialTheme.typography.labelSmall, fontWeight = if (currentTab == MainTab.PROFILE) FontWeight.Bold else FontWeight.Medium) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                ),
+                modifier = Modifier.testTag("nav_profile_tab")
+            )
+        }
     }
 }

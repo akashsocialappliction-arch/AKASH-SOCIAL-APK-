@@ -1,0 +1,12 @@
+{
+  "user_akash_dev": {
+    "userId": "user_akash_dev",
+    "balance": 20000,
+    "claimedMonths": [
+      "2026-12"
+    ],
+    "fulfilledMonths": [
+      "2026-12"
+    ]
+  }
+}

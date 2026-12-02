@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -44,21 +45,26 @@ fun HelpSupportScreen(
             .testTag("help_support_screen")
     ) {
         // Top Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                    Text(
+                        text = "About, Feedback & Support",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             }
-            Text(
-                text = "About, Feedback & Support",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
         }
 
         LazyColumn(
@@ -68,27 +74,35 @@ fun HelpSupportScreen(
         ) {
             // Official About Card
             item {
-                Card(
+                Surface(
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StarPrimaryLight.copy(alpha = 0.4f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth().testTag("about_app_card")
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("👑", fontSize = 22.sp)
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = VipGold.copy(alpha = 0.14f),
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.Verified, contentDescription = null, tint = VipGold, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
                                     text = "AKASH SOCIAL",
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 17.sp,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     text = "Creator & Owner: Akash • Version 1.0 (Build 2026)",
                                     fontSize = 12.sp,
-                                    color = StarPrimaryLight
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
@@ -97,9 +111,9 @@ fun HelpSupportScreen(
 
                         Text(
                             text = "AKASH SOCIAL is an Indian creator-first community that starts from genuine zero and grows organically. Founded & developed by Akash (Akash Singh Parihar).",
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            lineHeight = 16.sp
+                            lineHeight = 18.sp
                         )
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -109,8 +123,8 @@ fun HelpSupportScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surface)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .clickable {
                                     val intent = Intent(
                                         Intent.ACTION_VIEW,
@@ -120,8 +134,8 @@ fun HelpSupportScreen(
                                 }
                                 .padding(10.dp)
                         ) {
-                            Text("📸", fontSize = 16.sp)
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(Icons.Outlined.PhotoCamera, contentDescription = null, tint = ReachCyanGlow, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Official Instagram",
@@ -135,7 +149,7 @@ fun HelpSupportScreen(
                                     color = ReachCyanGlow
                                 )
                             }
-                            Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = ReachCyanGlow, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = ReachCyanGlow, modifier = Modifier.size(16.dp))
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))
@@ -145,13 +159,13 @@ fun HelpSupportScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surface)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .clickable { onContactSupport(context) }
                                 .padding(10.dp)
                         ) {
-                            Text("✉️", fontSize = 16.sp)
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(Icons.Outlined.Email, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Public Contact & Support Email",
@@ -162,10 +176,10 @@ fun HelpSupportScreen(
                                     text = "akashsocialappliction@gmail.com",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = StarPrimaryLight
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            Icon(Icons.Filled.Mail, contentDescription = null, tint = StarPrimaryLight, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Mail, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -173,10 +187,10 @@ fun HelpSupportScreen(
 
             // In-App Feedback Form Card
             item {
-                Card(
+                Surface(
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                     modifier = Modifier.fillMaxWidth().testTag("feedback_form_card")
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -257,10 +271,10 @@ fun HelpSupportScreen(
 
             // Quick AI Assistant Card
             item {
-                Card(
+                Surface(
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = StarPrimary.copy(alpha = 0.15f)),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StarPrimaryLight.copy(alpha = 0.4f)),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpenAiHelp() }
@@ -335,6 +349,28 @@ fun HelpSupportScreen(
                     answer = "All music tracks in our built-in Audio Library are cleared for in-app creator sharing under royalty-free or creative commons licenses. You can preview waveforms and attach tracks directly to your posts and StarClips."
                 )
             }
+
+            // Compatibility, Security, and Updates FAQ
+            item {
+                FaqItem(
+                    question = "What are the device compatibility & Android OS requirements?",
+                    answer = "AKASH SOCIAL is fully compatible with Android 7.0 (Nougat, API 24) through Android 14+ (API 34+). It runs smoothly on budget, mid-range, and flagship devices with minimal battery drain, low memory usage (~45MB runtime), and integrated CameraX acceleration for crisp vertical Reels and Live streams."
+                )
+            }
+
+            item {
+                FaqItem(
+                    question = "How are my login credentials, session, and privacy secured?",
+                    answer = "Your password is encrypted using salted SHA-256 cryptographic hashing—we never store or transmit plaintext passwords. Authenticated sessions are securely stored in private on-device sandbox storage so you remain signed in across app launches. You can log out safely anytime from your Profile, and no phone numbers or personal documents are required to start creating."
+                )
+            }
+
+            item {
+                FaqItem(
+                    question = "How do in-app updates work and will I lose my data or streaks?",
+                    answer = "AKASH SOCIAL features an automatic In-App Update Checker. When Owner Akash Singh Parihar publishes a verified new release, you receive a prompt with release notes and official APK links. You can choose to update immediately or tap 'Later' to snooze. Updates preserve all your accounts, posts, Reels, fans, friends, streak counts, and VIP Star badges safely."
+                )
+            }
         }
     }
 }
@@ -345,8 +381,8 @@ fun FaqItem(question: String, answer: String) {
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { isExpanded = !isExpanded }

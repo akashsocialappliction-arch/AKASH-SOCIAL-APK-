@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,23 +37,26 @@ data class CreatorCategoryInfo(
 )
 
 val ALL_CREATOR_CATEGORIES = listOf(
-    CreatorCategoryInfo("Art", Icons.Filled.Brush, "Paintings, sketches, digital art & crafts"),
+    CreatorCategoryInfo("Vlogger", Icons.Filled.Videocam, "Creative videos, storytelling & life experiences"),
+    CreatorCategoryInfo("Food Vlogger", Icons.Filled.Restaurant, "Culinary recipes, street food & kitchen stories"),
+    CreatorCategoryInfo("Daily Vlogger", Icons.Filled.HistoryEdu, "Daily creator routines, reflections & behind-the-scenes"),
+    CreatorCategoryInfo("Gaming", Icons.Filled.SportsEsports, "Live gameplay, esports & game guides"),
+    CreatorCategoryInfo("Technology", Icons.Filled.Laptop, "Innovations, hardware & digital future"),
+    CreatorCategoryInfo("Education", Icons.Filled.School, "Academic insights, lessons & self-growth"),
+    CreatorCategoryInfo("Art and Creativity", Icons.Filled.Brush, "Paintings, sketches, digital art & crafts"),
+    CreatorCategoryInfo("Entertainment", Icons.Filled.TheaterComedy, "Comedy, music, memes & culture"),
     CreatorCategoryInfo("AI", Icons.Filled.AutoAwesome, "Generative intelligence, prompts & machine learning"),
     CreatorCategoryInfo("Software Development", Icons.Filled.Code, "Engineering apps, cloud architecture & open source"),
     CreatorCategoryInfo("Coding", Icons.Filled.Terminal, "Programming languages, algorithms & tutorials"),
-    CreatorCategoryInfo("Technology", Icons.Filled.Laptop, "Innovations, hardware & digital future"),
     CreatorCategoryInfo("Gadgets", Icons.Filled.Devices, "Smartphones, wearables & tech reviews"),
-    CreatorCategoryInfo("Education", Icons.Filled.School, "Academic insights, lessons & self-growth"),
-    CreatorCategoryInfo("Gaming", Icons.Filled.SportsEsports, "Live gameplay, esports & game guides"),
     CreatorCategoryInfo("Photography", Icons.Filled.CameraAlt, "Portraits, landscapes & camera tips"),
-    CreatorCategoryInfo("Video Creation", Icons.Filled.Videocam, "Reels, cinematography & storytelling"),
-    CreatorCategoryInfo("Entertainment", Icons.Filled.TheaterComedy, "Comedy, music, memes & culture"),
+    CreatorCategoryInfo("Video Creation", Icons.Filled.Movie, "Reels, cinematography & storytelling"),
     CreatorCategoryInfo("Lifestyle", Icons.Filled.Spa, "Daily routines, wellness & inspiration"),
-    CreatorCategoryInfo("Food", Icons.Filled.Restaurant, "Culinary recipes, street food & reviews"),
+    CreatorCategoryInfo("Food", Icons.Filled.Fastfood, "Culinary recipes, street food & reviews"),
     CreatorCategoryInfo("Travel", Icons.Filled.Flight, "Exploration, road trips & world destinations"),
     CreatorCategoryInfo("Sports", Icons.Filled.SportsCricket, "Cricket, football, athletics & tournaments"),
     CreatorCategoryInfo("Fitness", Icons.Filled.FitnessCenter, "Workouts, strength & healthy living"),
-    CreatorCategoryInfo("Business", Icons.Filled.TrendingUp, "Startups, freelancing & leadership"),
+    CreatorCategoryInfo("Business", Icons.AutoMirrored.Filled.TrendingUp, "Startups, freelancing & leadership"),
     CreatorCategoryInfo("Science", Icons.Filled.Science, "Space, physics, biology & discoveries"),
     CreatorCategoryInfo("Nature", Icons.Filled.Park, "Wildlife, outdoors & environment"),
     CreatorCategoryInfo("DIY", Icons.Filled.Build, "Handmade projects, repairs & lifehacks"),
@@ -91,10 +95,11 @@ fun CreatorCategoriesScreen(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp,
-                border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
             ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -136,6 +141,7 @@ fun CreatorCategoriesScreen(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                }
                 }
             }
         },
@@ -257,10 +263,10 @@ private fun CategoryCard(
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (isSelected) StarPrimary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
         border = androidx.compose.foundation.BorderStroke(
-            width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) StarPrimaryLight else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            width = if (isSelected) 1.25.dp else 0.75.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
         ),
         modifier = Modifier
             .fillMaxWidth()

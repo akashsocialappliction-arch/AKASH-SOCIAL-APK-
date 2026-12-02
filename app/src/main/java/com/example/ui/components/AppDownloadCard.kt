@@ -66,20 +66,13 @@ fun AppDownloadCard(
     var downloadSimulated by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = Color(0xFF131127),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = androidx.compose.foundation.BorderStroke(
-            width = 1.5.dp,
-            brush = Brush.linearGradient(
-                listOf(
-                    StarPrimary,
-                    Color(0xFF8B5CF6),
-                    ReachCyan,
-                    VipGold
-                )
-            )
+            width = 0.75.dp,
+            color = MaterialTheme.colorScheme.outlineVariant
         ),
-        shadowElevation = 8.dp,
+        shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp)
@@ -94,24 +87,26 @@ fun AppDownloadCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(
-                                brush = Brush.radialGradient(
-                                    listOf(VipGold, StarPrimary, CosmicDarkCard)
+                                brush = Brush.linearGradient(
+                                    listOf(StarPrimary, StarPrimaryVariant)
                                 )
-                            )
-                            .border(1.5.dp, Color(0xFFFEF08A), CircleShape),
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Android,
                             contentDescription = "AKASH SOCIAL APK",
                             tint = Color.White,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
@@ -121,34 +116,37 @@ fun AppDownloadCard(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = "AKASH SOCIAL NAGOD",
-                                fontWeight = FontWeight.Black,
-                                fontSize = 15.sp,
-                                color = Color.White,
-                                letterSpacing = 0.5.sp
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "👑", fontSize = 12.sp)
+                            VerifiedBadge(size = 14.dp)
                         }
                         Text(
-                            text = "Official APK Release • v1.0.0-PRO",
+                            text = "Official Android Release • v1.0.0-PRO",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
-                            color = ReachCyanGlow
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
 
+                Spacer(modifier = Modifier.width(8.dp))
+
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF10B981).copy(alpha = 0.2f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981))
+                    color = FriendEmerald.copy(alpha = 0.14f),
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, FriendEmerald.copy(alpha = 0.45f))
                 ) {
                     Text(
                         text = "LIVE RELEASE",
                         fontSize = 9.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color(0xFF34D399),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        fontWeight = FontWeight.Bold,
+                        color = FriendEmerald,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
             }
@@ -158,19 +156,19 @@ fun AppDownloadCard(
             // Tagline & Description
             Text(
                 text = "Your World. Your People. Your Moments.",
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 fontSize = 13.sp,
-                color = Color(0xFFFDE047)
+                color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Connect with friends, watch vertical Reels, stream live, and share Stories with the creator community in Nagod and worldwide.",
                 fontSize = 12.sp,
-                color = Color.White.copy(alpha = 0.85f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 17.sp
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Feature Badges
             Row(
@@ -182,7 +180,7 @@ fun AppDownloadCard(
                 ChipFeature(icon = Icons.Filled.LockOpen, label = "Free Forever")
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Action Buttons
             Row(
@@ -200,25 +198,29 @@ fun AppDownloadCard(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = StarPrimary
+                        containerColor = MaterialTheme.colorScheme.primary
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .weight(1.3f)
+                        .weight(1.25f)
+                        .height(40.dp)
                         .testTag("download_card_share_button")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Share,
                         contentDescription = "Share",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(15.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "Share & Invite",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = Color.White
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -229,26 +231,30 @@ fun AppDownloadCard(
                         copiedToClipboard = true
                         Toast.makeText(context, "Official APK download link copied!", Toast.LENGTH_SHORT).show()
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = Color.White
+                        contentColor = MaterialTheme.colorScheme.onSurface
                     ),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .weight(1f)
+                        .height(40.dp)
                         .testTag("download_card_copy_link_button")
                 ) {
                     Icon(
                         imageVector = if (copiedToClipboard) Icons.Filled.Check else Icons.Filled.ContentCopy,
                         contentDescription = "Copy Link",
-                        tint = if (copiedToClipboard) Color(0xFF34D399) else Color.White,
-                        modifier = Modifier.size(15.dp)
+                        tint = if (copiedToClipboard) FriendEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = if (copiedToClipboard) "Copied!" else "Copy Link",
                         fontSize = 11.sp,
-                        color = Color.White
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
                     )
                 }
 
@@ -281,20 +287,22 @@ fun AppDownloadCard(
                         }
                     },
                     enabled = !isDownloading,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = ReachCyan.copy(alpha = 0.25f),
-                        contentColor = ReachCyanGlow
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                     ),
                     modifier = Modifier
-                        .weight(1.1f)
+                        .weight(1.05f)
+                        .height(40.dp)
                         .testTag("download_card_download_button")
                 ) {
                     if (isDownloading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
-                            color = ReachCyanGlow
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
@@ -306,14 +314,15 @@ fun AppDownloadCard(
                         Icon(
                             imageVector = if (downloadSimulated) Icons.Filled.CheckCircle else Icons.Filled.Download,
                             contentDescription = "Download APK",
-                            tint = ReachCyanGlow,
-                            modifier = Modifier.size(16.dp)
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = if (downloadSimulated) "Ready" else "Download",
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                 }
@@ -335,23 +344,23 @@ fun AppDownloadCard(
                             text = downloadPhaseText,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
-                            color = ReachCyanGlow
+                            color = MaterialTheme.colorScheme.primary
                         )
                         Text(
                             text = "${(downloadProgress * 100).toInt()}%",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     Spacer(modifier = Modifier.height(5.dp))
                     LinearProgressIndicator(
                         progress = { downloadProgress },
-                        color = ReachCyanGlow,
-                        trackColor = ReachCyan.copy(alpha = 0.2f),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
+                            .height(5.dp)
                             .clip(RoundedCornerShape(3.dp))
                     )
                 }
@@ -361,25 +370,25 @@ fun AppDownloadCard(
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF10B981).copy(alpha = 0.15f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.4f)),
+                    color = FriendEmerald.copy(alpha = 0.12f),
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, FriendEmerald.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Filled.CheckCircle,
                             contentDescription = null,
-                            tint = Color(0xFF34D399),
+                            tint = FriendEmerald,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "APK Download Ready! You can install or share with friends.",
                             fontSize = 11.sp,
-                            color = Color(0xFFD1FAE5)
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -395,8 +404,8 @@ private fun ChipFeature(
 ) {
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = Color.White.copy(alpha = 0.08f),
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.15f))
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -405,15 +414,15 @@ private fun ChipFeature(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = ReachCyanGlow,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(12.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = label,
                 fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White.copy(alpha = 0.9f)
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -461,11 +470,11 @@ fun ShareMediaBottomSheet(
     var linkCopied by remember { mutableStateOf(false) }
 
     val postTypeLabel = when (post.type) {
-        PostType.PHOTO -> "Photo 📸"
-        PostType.VIDEO -> "Video 🎬"
-        PostType.REEL -> "Reel 🎬"
-        PostType.STORY -> "Story ✨"
-        PostType.STAR_CLIP -> "StarClip 🌟"
+        PostType.PHOTO -> "Photo"
+        PostType.VIDEO -> "Video"
+        PostType.REEL -> "Reel"
+        PostType.STORY -> "Story"
+        PostType.STAR_CLIP -> "StarClip"
     }
 
     ModalBottomSheet(
@@ -698,27 +707,32 @@ fun ShareMediaBottomSheet(
             // Section 3: Invite Friends to Download the App Card
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = CosmicDarkSurface.copy(alpha = 0.5f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, VipGold.copy(alpha = 0.4f)),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { shareAppInvite(context) }
                     .testTag("share_invite_app_banner")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = "👑", fontSize = 16.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Filled.WorkspacePremium,
+                            contentDescription = null,
+                            tint = VipGold,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
                                 text = "Invite Friends to AKASH SOCIAL NAGOD",
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
-                                color = VipGold
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = "Share APK download link so they can watch your Reels",
@@ -731,7 +745,7 @@ fun ShareMediaBottomSheet(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
                         contentDescription = null,
-                        tint = VipGold,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(12.dp)
                     )
                 }

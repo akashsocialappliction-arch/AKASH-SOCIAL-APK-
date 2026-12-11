@@ -8,6 +8,22 @@ enum class PostType {
     STORY
 }
 
+enum class PostPrivacy(val label: String, val description: String, val iconEmoji: String) {
+    PUBLIC("Public", "Visible to everyone on AKASH SOCIAL", "🌐"),
+    PRIVATE("Private (Friends)", "Only mutual Fans & Friends can view", "👥"),
+    CLOSE_FRIENDS("Close Friends", "Only your Close Friends circle can view", "💚");
+
+    companion object {
+        fun fromWire(raw: String?): PostPrivacy {
+            return when (raw?.trim()?.uppercase()) {
+                "PRIVATE" -> PRIVATE
+                "CLOSE_FRIENDS" -> CLOSE_FRIENDS
+                else -> PUBLIC
+            }
+        }
+    }
+}
+
 enum class PremiumStatusState {
     TRIAL_ACTIVE,
     TRIAL_EXPIRED,
@@ -103,7 +119,9 @@ data class User(
     val privacySettings: UserPrivacySettings = UserPrivacySettings(),
     val socialLinks: SocialLinksAndContact = SocialLinksAndContact(),
     val lastSeenMs: Long = 0L,
-    val favouriteSong: AudioTrack? = null
+    val favouriteSong: AudioTrack? = null,
+    val closeFriendsIds: List<String> = emptyList(),
+    val authToken: String? = null
 ) {
     val isFriend: Boolean
         get() = isCurrentUserFan && isFanOfCurrentUser
@@ -234,6 +252,7 @@ data class User(
     }
 
     fun getFormattedPremiumMemberSince(): String {
+        if (isOwner) return "Lifetime"
         val ts = getPremiumStartTimestamp()
         val sdf = java.text.SimpleDateFormat("dd MMMM yyyy", java.util.Locale.US)
         return sdf.format(java.util.Date(ts))
@@ -249,10 +268,11 @@ data class User(
 
     fun getPremiumMembershipTypeDisplay(): String {
         return when (premiumSource) {
+            "LIFETIME" -> "Lifetime Owner Premium"
             "PAID" -> "Paid Premium Member"
             "TASKS" -> "Creator Tasks Earned Premium"
             "TRIAL" -> "20-Day Free Premium Trial"
-            else -> if (isOwner) "Official Owner Premium" else "Premium Member"
+            else -> if (isOwner) "Lifetime Owner Premium" else "Premium Member"
         }
     }
 
@@ -278,7 +298,8 @@ data class DraftPost(
     val mentions: List<String> = emptyList(),
     val mediaUri: String? = null,
     val savedAtText: String = "Just now",
-    val audioTrack: AudioTrack? = null
+    val audioTrack: AudioTrack? = null,
+    val privacy: PostPrivacy = PostPrivacy.PUBLIC
 )
 
 data class Comment(
@@ -435,7 +456,8 @@ data class Post(
     val thumbnailUri: String? = null,
     val videoCropAspect: String? = null,
     val trimStartMs: Long = 0L,
-    val trimEndMs: Long = 0L
+    val trimEndMs: Long = 0L,
+    val privacy: PostPrivacy = PostPrivacy.PUBLIC
 ) {
     val isStory: Boolean get() = type == PostType.STORY
     val isStoryExpired: Boolean get() = isStory && storyExpiresAtMs > 0L && System.currentTimeMillis() > storyExpiresAtMs
@@ -494,6 +516,7 @@ data class GroupChat(
     val name: String,
     val description: String = "",
     val iconEmoji: String = "👥",
+    val avatarUrl: String? = null,
     val creatorId: String,
     val adminIds: List<String> = emptyList(),
     val memberIds: List<String> = emptyList(),
@@ -719,14 +742,15 @@ data class CreatorSpotlight(
 )
 
 data class UpdateManifest(
-    val latestVersionName: String = "2.1.0",
-    val latestVersionCode: Int = 3,
-    val apkDownloadUrl: String = "https://ais-pre-nbduqyjp2ctwlyv7a2wxcb-764182476745.asia-southeast1.run.app/AKASH_SOCIAL_NAGOD.apk",
-    val releaseNotes: String = "• Verified 20-day creator starter trial & automatic tasks\n• Fans (100) & Reach (1,000) automated renewal recognition\n• Genuine cloud data persistence & background APK update checker",
+    val latestVersionName: String = "2.0",
+    val latestVersionCode: Int = 2,
+    val apkDownloadUrl: String = "https://ais-pre-nbduqyjp2ctwlyv7a2wxcb-764182476745.asia-southeast1.run.app/AKASH_SOCIAL_RELEASE.apk",
+    val releaseNotes: String = "• Verified 20-day creator starter trial & automatic tasks\n• Fans (100) & Reach (500) automated renewal recognition\n• Genuine cloud data persistence & background APK update checker",
     val minSupportedVersionCode: Int = 1,
     val isMandatory: Boolean = false,
-    val updateEnabled: Boolean = true,
-    val apkChecksum: String? = "sha256:7b91c01e5df"
+    val updateEnabled: Boolean = false,
+    val hasPublishedUpdate: Boolean = false,
+    val apkChecksum: String? = null
 )
 
 sealed class UpdateCheckResult {
@@ -798,6 +822,109 @@ data class ImportedVideoMedia(
     val isMuted: Boolean = false,
     val remoteMediaUrl: String? = null,
     val remoteThumbnailUrl: String? = null
+)
+
+enum class FeedbackStatus(val wireValue: String, val displayLabel: String) {
+    SUBMITTED("submitted", "Submitted"),
+    UNDER_REVIEW("under_review", "Under Review"),
+    ACCEPTED("accepted", "Accepted"),
+    PLANNED("planned", "Planned"),
+    IN_DEVELOPMENT("in_development", "In Development"),
+    RELEASED("released", "Released"),
+    NOT_PLANNED("not_planned", "Not Planned");
+
+    companion object {
+        fun fromWire(raw: String?): FeedbackStatus {
+            val clean = raw?.trim()?.lowercase() ?: "submitted"
+            return values().firstOrNull { it.wireValue == clean } ?: SUBMITTED
+        }
+    }
+}
+
+data class AiFeedbackReply(
+    val category: String = "GENERAL",
+    val summary: String = "",
+    val helpfulReply: String = "",
+    val followUpQuestion: String = "",
+    val isAiGenerated: Boolean = true,
+    val aiAssistantBadge: String = "AI Assistant Response",
+    val isGrounded: Boolean = false,
+    val searchQueries: List<String> = emptyList(),
+    val sources: List<AiSourceCitation> = emptyList()
+)
+
+enum class CreatorAssistMode(val wireValue: String, val label: String) {
+    HASHTAGS("HASHTAGS", "Trending #Tags"),
+    CAPTION_FACT_CHECK("CAPTION_FACT_CHECK", "Fact-Check Caption"),
+    REEL_SCRIPT("REEL_SCRIPT", "Reel Script"),
+    STUDIO_BOOST("STUDIO_BOOST", "Search Context Boost")
+}
+
+data class DiscoverWebInsight(
+    val query: String = "",
+    val summary: String = "",
+    val isGrounded: Boolean = false,
+    val searchQueries: List<String> = emptyList(),
+    val sources: List<AiSourceCitation> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class CreatorSearchAssistResult(
+    val mode: CreatorAssistMode = CreatorAssistMode.HASHTAGS,
+    val suggestedText: String = "",
+    val hashtags: List<String> = emptyList(),
+    val isGrounded: Boolean = false,
+    val searchQueries: List<String> = emptyList(),
+    val sources: List<AiSourceCitation> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class FeedbackItem(
+    val id: String,
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val category: String,
+    val title: String,
+    val message: String,
+    val status: FeedbackStatus = FeedbackStatus.SUBMITTED,
+    val aiReply: AiFeedbackReply? = null,
+    val ownerReply: String = "",
+    val reviewedBy: String = "",
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val createdAtText: String = "Just now"
+)
+
+data class AiActivityEntry(
+    val id: String,
+    val userId: String,
+    val username: String,
+    val source: String,
+    val promptPreview: String,
+    val responsePreview: String,
+    val isGrounded: Boolean = false,
+    val timestampMs: Long = 0L,
+    val timestampText: String = ""
+)
+
+data class AiReviewAuditEntry(
+    val id: String,
+    val ownerId: String,
+    val action: String,
+    val filterUserId: String = "ALL",
+    val timestampMs: Long = 0L,
+    val timestampText: String = ""
+)
+
+data class HardwareMediaCapabilities(
+    val supports4kResolution: Boolean = false,
+    val supportsHevc10BitHdr: Boolean = false,
+    val encoderNames4k: List<String> = emptyList(),
+    val encoderNamesHdr: List<String> = emptyList(),
+    val pipelineSummary: String = "Checking device video encoders..."
 )
 
 

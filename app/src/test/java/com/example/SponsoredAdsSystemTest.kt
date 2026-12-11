@@ -66,6 +66,7 @@ class SponsoredAdsSystemTest {
 
         File(appDir, "signaling_server.py").copyTo(File(tmp, "signaling_server.py"), overwrite = true)
         File(appDir, "sponsored_ads_engine.py").copyTo(File(tmp, "sponsored_ads_engine.py"), overwrite = true)
+        File(appDir, "social_platform_engine.py").copyTo(File(tmp, "social_platform_engine.py"), overwrite = true)
 
         val pb = ProcessBuilder("python3", "-u", File(tmp, "signaling_server.py").absolutePath)
         pb.directory(tmp)

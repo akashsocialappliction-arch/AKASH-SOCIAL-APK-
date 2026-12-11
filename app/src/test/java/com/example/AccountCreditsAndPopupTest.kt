@@ -256,15 +256,18 @@ class AccountCreditsAndPopupTest {
 
     @Test
     fun `automatic update check produces zero popups when app is up to date`() {
-        // Current installed version is 1.0.0 (code 1)
-        // Owner manifest is set to 1.0.0 (code 1) - no update available
+        // Current installed version is 2.0 (code 2)
+        // Owner manifest is set to 2.0 (code 2) with popup disabled - no update available
         repository.updateOwnerReleaseManifest(
             UpdateManifest(
-                latestVersionName = "1.0.0",
-                latestVersionCode = 1,
-                minSupportedVersionCode = 1,
-                isMandatory = false
-            )
+                latestVersionName = "2.0",
+                latestVersionCode = 2,
+                minSupportedVersionCode = 2,
+                isMandatory = false,
+                updateEnabled = false,
+                hasPublishedUpdate = false
+            ),
+            markPublished = false
         )
 
         // Background startup check (manualCheck = false)
@@ -280,8 +283,10 @@ class AccountCreditsAndPopupTest {
             UpdateManifest(
                 latestVersionName = "2.1.0",
                 latestVersionCode = 3,
-                minSupportedVersionCode = 1,
+                minSupportedVersionCode = 2,
                 isMandatory = false,
+                updateEnabled = true,
+                hasPublishedUpdate = true,
                 releaseNotes = "Exciting new AI Super Studio enhancements!"
             )
         )

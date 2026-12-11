@@ -146,6 +146,7 @@ class SponsoredAdsEngine:
     def get_owner_auth_status(self):
         with self._lock:
             env_secret = os.environ.get("OWNER_ADMIN_SECRET", "").strip()
+            env_recovery = os.environ.get("OWNER_RECOVERY_SECRET", "").strip()
             auth_db = self._load_json(self.admin_auth_file, {})
             has_hash = bool(auth_db.get("passwordHash")) and bool(auth_db.get("passwordSalt"))
             configured = bool(env_secret) or has_hash
@@ -153,29 +154,39 @@ class SponsoredAdsEngine:
                 "ownerUserId": OFFICIAL_OWNER_ID,
                 "isConfigured": configured,
                 "requiresSetup": not configured,
+                "hasPasswordHash": has_hash,
+                "hasEnvAdminSecret": bool(env_secret),
+                "hasRecoverySecret": bool(env_recovery),
+                "recoveryMethod": "ENV_RECOVERY_SECRET" if env_recovery else "SERVER_CLI_OR_AUTHENTICATED_SESSION",
+                "updatedAtMs": int(auth_db.get("updatedAtMs") or auth_db.get("createdAtMs") or 0),
             }
 
-    def setup_owner_passkey(self, user_id, passkey, users_list):
+    def setup_owner_passkey(self, user_id, passkey, users_list, confirm_passkey=None):
         with self._lock:
             if not self._is_user_owner(user_id, users_list):
                 raise AdsEngineError("Only the verified Owner account can initialize Owner security.", status=403, code="FORBIDDEN")
             status = self.get_owner_auth_status()
             if status["isConfigured"]:
-                raise AdsEngineError("Owner passkey is already configured.", status=403, code="ALREADY_CONFIGURED")
+                raise AdsEngineError("Owner password is already configured.", status=403, code="ALREADY_CONFIGURED")
             clean = (passkey or "").strip()
-            if len(clean) < 4:
-                raise AdsEngineError("Owner passkey must be at least 4 characters.", status=400, code="INVALID_PASSKEY")
+            if len(clean) < 6:
+                raise AdsEngineError("Owner password must be at least 6 characters.", status=400, code="INVALID_PASSKEY")
+            if confirm_passkey is not None and clean != str(confirm_passkey).strip():
+                raise AdsEngineError("Passwords do not match.", status=400, code="PASSKEY_MISMATCH")
 
+            now = self.now_ms()
             salt_hex = secrets.token_hex(16)
             pw_hash = self._hash_passkey(clean, salt_hex)
             token_secret = self._get_or_init_token_secret()
-            auth_db = {
+            auth_db = self._load_json(self.admin_auth_file, {})
+            auth_db.update({
                 "ownerUserId": OFFICIAL_OWNER_ID,
                 "passwordSalt": salt_hex,
                 "passwordHash": pw_hash,
                 "tokenSecret": token_secret,
-                "createdAtMs": self.now_ms(),
-            }
+                "createdAtMs": now,
+                "updatedAtMs": now,
+            })
             self._save_json(self.admin_auth_file, auth_db)
             token, expires_at = self._issue_owner_token(user_id, token_secret)
             return {
@@ -192,7 +203,7 @@ class SponsoredAdsEngine:
 
             clean = (passkey or "").strip()
             if not clean:
-                raise AdsEngineError("Passkey is required.", status=400, code="INVALID_PASSKEY")
+                raise AdsEngineError("Owner password is required.", status=400, code="INVALID_PASSKEY")
 
             env_secret = os.environ.get("OWNER_ADMIN_SECRET", "").strip()
             auth_db = self._load_json(self.admin_auth_file, {})
@@ -206,10 +217,10 @@ class SponsoredAdsEngine:
                 candidate = self._hash_passkey(clean, pw_salt)
                 verified = hmac.compare_digest(candidate, pw_hash)
             else:
-                raise AdsEngineError("Owner security not yet configured. Complete first-time Owner setup.", status=428, code="SETUP_REQUIRED")
+                raise AdsEngineError("Owner password is not configured yet. Complete manual Owner setup.", status=428, code="SETUP_REQUIRED")
 
             if not verified:
-                raise AdsEngineError("Invalid Owner passkey.", status=401, code="UNAUTHORIZED")
+                raise AdsEngineError("Incorrect Owner password.", status=401, code="UNAUTHORIZED")
 
             token_secret = self._get_or_init_token_secret()
             token, expires_at = self._issue_owner_token(user_id, token_secret)
@@ -219,6 +230,143 @@ class SponsoredAdsEngine:
                 "expiresAtMs": expires_at,
                 "ownerUserId": user_id,
             }
+
+    def reset_owner_passkey(self, user_id, recovery_secret, users_list, headers=None):
+        """
+        Authorized-only Owner password removal so the Owner can manually choose a new password.
+        Requires either:
+          1) Deployment-level OWNER_RECOVERY_SECRET verified in constant time on the server, OR
+          2) A valid active Owner Bearer session token verified via require_owner_auth.
+        Never generates or assigns a replacement password; never creates a public bypass.
+        """
+        with self._lock:
+            if not self._is_user_owner(user_id, users_list):
+                raise AdsEngineError("Forbidden: Only the verified Owner account can reset Owner security.", status=403, code="FORBIDDEN")
+
+            env_admin = os.environ.get("OWNER_ADMIN_SECRET", "").strip()
+            if env_admin:
+                raise AdsEngineError(
+                    "OWNER_ADMIN_SECRET is currently enforced via server environment variables. Update or unset OWNER_ADMIN_SECRET in your deployment environment.",
+                    status=409,
+                    code="ENV_SECRET_ACTIVE",
+                )
+
+            env_recovery = os.environ.get("OWNER_RECOVERY_SECRET", "").strip()
+            provided_recovery = str(recovery_secret or "").strip()
+
+            authorized = False
+            if env_recovery and provided_recovery:
+                if hmac.compare_digest(provided_recovery, env_recovery):
+                    authorized = True
+                else:
+                    raise AdsEngineError("Invalid Owner recovery key.", status=401, code="INVALID_RECOVERY_SECRET")
+
+            if not authorized and headers:
+                try:
+                    authed_sub = self.require_owner_auth(headers, users_list)
+                    if authed_sub == OFFICIAL_OWNER_ID:
+                        authorized = True
+                except AdsEngineError:
+                    authorized = False
+
+            if not authorized:
+                if not env_recovery:
+                    raise AdsEngineError(
+                        "Server recovery key (OWNER_RECOVERY_SECRET) is not configured. Set OWNER_RECOVERY_SECRET in server environment variables or run 'python3 app/sponsored_ads_engine.py --reset-owner-password --db-dir app' on the deployment host.",
+                        status=403,
+                        code="RECOVERY_SECRET_NOT_CONFIGURED",
+                    )
+                raise AdsEngineError("Valid Owner recovery key or authenticated Owner session is required.", status=401, code="UNAUTHORIZED")
+
+            auth_db = self._load_json(self.admin_auth_file, {})
+            new_token_secret = secrets.token_hex(32)
+            cleaned_db = {
+                "ownerUserId": OFFICIAL_OWNER_ID,
+                "tokenSecret": new_token_secret,
+                "lastResetAtMs": self.now_ms(),
+            }
+            self._save_json(self.admin_auth_file, cleaned_db)
+            return {
+                "status": "ok",
+                "ownerUserId": OFFICIAL_OWNER_ID,
+                "isConfigured": False,
+                "requiresSetup": True,
+                "message": "Existing Owner password cleared. Complete manual password setup.",
+            }
+
+    def change_owner_passkey(self, user_id, headers, current_passkey, new_passkey, confirm_passkey, users_list):
+        """
+        Authenticated Owner password change inside the unlocked Owner Control Panel.
+        """
+        with self._lock:
+            authed_sub = self.require_owner_auth(headers, users_list)
+            if authed_sub != user_id or not self._is_user_owner(user_id, users_list):
+                raise AdsEngineError("Forbidden: Verified Owner session required.", status=403, code="FORBIDDEN")
+
+            env_admin = os.environ.get("OWNER_ADMIN_SECRET", "").strip()
+            if env_admin:
+                raise AdsEngineError(
+                    "OWNER_ADMIN_SECRET is managed by server environment variables.",
+                    status=409,
+                    code="ENV_SECRET_ACTIVE",
+                )
+
+            auth_db = self._load_json(self.admin_auth_file, {})
+            pw_hash = auth_db.get("passwordHash", "")
+            pw_salt = auth_db.get("passwordSalt", "")
+            if not pw_hash or not pw_salt:
+                raise AdsEngineError("Owner password is not set yet. Use manual setup.", status=428, code="SETUP_REQUIRED")
+
+            clean_cur = str(current_passkey or "").strip()
+            if not clean_cur or not hmac.compare_digest(self._hash_passkey(clean_cur, pw_salt), pw_hash):
+                raise AdsEngineError("Current Owner password is incorrect.", status=401, code="UNAUTHORIZED")
+
+            clean_new = str(new_passkey or "").strip()
+            clean_confirm = str(confirm_passkey or "").strip()
+            if len(clean_new) < 6:
+                raise AdsEngineError("New Owner password must be at least 6 characters.", status=400, code="INVALID_PASSKEY")
+            if clean_new != clean_confirm:
+                raise AdsEngineError("New passwords do not match.", status=400, code="PASSKEY_MISMATCH")
+            if clean_new == clean_cur:
+                raise AdsEngineError("New password must differ from current password.", status=400, code="SAME_PASSWORD")
+
+            now = self.now_ms()
+            new_salt = secrets.token_hex(16)
+            new_hash = self._hash_passkey(clean_new, new_salt)
+            new_token_secret = secrets.token_hex(32)
+            updated_db = {
+                "ownerUserId": OFFICIAL_OWNER_ID,
+                "passwordSalt": new_salt,
+                "passwordHash": new_hash,
+                "tokenSecret": new_token_secret,
+                "createdAtMs": int(auth_db.get("createdAtMs") or now),
+                "updatedAtMs": now,
+            }
+            self._save_json(self.admin_auth_file, updated_db)
+            token, expires_at = self._issue_owner_token(user_id, new_token_secret)
+            return {
+                "status": "ok",
+                "token": token,
+                "expiresAtMs": expires_at,
+                "ownerUserId": user_id,
+                "message": "Owner password updated securely.",
+            }
+
+    def clear_owner_password_cli(self):
+        """
+        Deployment host administrative reset CLI helper. Removes stored passwordHash/salt and rotates
+        tokenSecret so the verified Owner can manually choose a new password via Setup UI.
+        Preserves all users, posts, ads, wallets, and messages.
+        """
+        with self._lock:
+            new_token_secret = secrets.token_hex(32)
+            cleaned_db = {
+                "ownerUserId": OFFICIAL_OWNER_ID,
+                "tokenSecret": new_token_secret,
+                "lastResetAtMs": self.now_ms(),
+            }
+            self._save_json(self.admin_auth_file, cleaned_db)
+            return cleaned_db
 
     def _issue_owner_token(self, user_id, token_secret):
         now = self.now_ms()
@@ -1132,3 +1280,18 @@ class SponsoredAdsEngine:
                 "totalBudget": int(camp.get("totalBudget", 0)),
                 "dailyBreakdown": daily_rows,
             }
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="AKASH SOCIAL Owner Security Maintenance Tool")
+    parser.add_argument("--reset-owner-password", action="store_true", help="Clear existing Owner password hash so the Owner can complete manual setup.")
+    parser.add_argument("--db-dir", default=os.path.dirname(os.path.abspath(__file__)), help="Directory containing admin_auth_db.json")
+    args = parser.parse_args()
+    if args.reset_owner_password:
+        eng = SponsoredAdsEngine(args.db_dir)
+        eng.clear_owner_password_cli()
+        print("Owner password hash cleared and session tokens rotated. Open Owner Control Panel in the app to manually set your new password.")
+    else:
+        parser.print_help()
+

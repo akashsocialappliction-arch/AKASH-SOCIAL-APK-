@@ -29,7 +29,6 @@ class StarPulseRepository(contextParam: Context? = null) {
         private const val PREFS_NAME = "akash_social_zero_state_prefs"
         private const val KEY_MIGRATION_VERSION = "migration_version_v6_owner_akash_singh_parihar"
         private const val CURRENT_VERSION = 6
-        private const val OWNER_PIN_HASH = "fa3a6c987dc236ffb5819f6004cb5a4a74c66db7bb765aecc7734a4301333a3d"
         const val OFFICIAL_OWNER_ID = "user_akash_dev"
         const val REQUIRED_FANS_FOR_PREMIUM = 100
         const val REQUIRED_REACH_FOR_PREMIUM = 500L
@@ -42,8 +41,9 @@ class StarPulseRepository(contextParam: Context? = null) {
         private val activeScopes = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(java.util.WeakHashMap<CoroutineScope, Boolean>()))
 
         fun initContext(ctx: Context) {
-            if (appContext == null) {
-                appContext = ctx.applicationContext
+            val targetApp = ctx.applicationContext ?: ctx
+            if (appContext !== targetApp) {
+                appContext = targetApp
             }
             try {
                 com.example.calling.IceServerConfig.initContext(ctx)
@@ -166,6 +166,13 @@ class StarPulseRepository(contextParam: Context? = null) {
     // Moderator session authorization
     private val _isModeratorAuthenticated = MutableStateFlow(false)
     val isModeratorAuthenticated: StateFlow<Boolean> = _isModeratorAuthenticated.asStateFlow()
+
+    private val _isOwnerPasswordConfigured = MutableStateFlow(false)
+    val isOwnerPasswordConfigured: StateFlow<Boolean> = _isOwnerPasswordConfigured.asStateFlow()
+
+    private var ownerAuthToken: String? = null
+
+    private val _accountCredentials = mutableMapOf<String, String>()
 
     // Trust, Safety & Privacy State Flows (Sections 2 & 3)
     private val _blockedUserIds = MutableStateFlow<Set<String>>(emptySet())
@@ -1496,7 +1503,8 @@ class StarPulseRepository(contextParam: Context? = null) {
         thumbnailUri: String? = null,
         videoCropAspect: String? = null,
         trimStartMs: Long = 0L,
-        trimEndMs: Long = 0L
+        trimEndMs: Long = 0L,
+        privacy: PostPrivacy = PostPrivacy.PUBLIC
     ) {
         val me = _currentUser.value
         // Realistic organic reach for new creator
@@ -1543,7 +1551,8 @@ class StarPulseRepository(contextParam: Context? = null) {
             thumbnailUri = thumbnailUri,
             videoCropAspect = videoCropAspect,
             trimStartMs = trimStartMs,
-            trimEndMs = trimEndMs
+            trimEndMs = trimEndMs,
+            privacy = privacy
         )
 
         _posts.update { listOf(newPost) + it }
@@ -1891,6 +1900,7 @@ class StarPulseRepository(contextParam: Context? = null) {
         syncPremiumEligibilityTasks()
         recordDailyProgressSnapshot()
         saveAllState()
+        syncPremiumClaimToBackend("/api/users/premium/claim-trial", me)
         return Result.success(Unit)
     }
 
@@ -1973,6 +1983,7 @@ class StarPulseRepository(contextParam: Context? = null) {
         syncPremiumEligibilityTasks()
         recordDailyProgressSnapshot()
         saveAllState()
+        syncPremiumClaimToBackend("/api/users/premium/claim-earned", _currentUser.value)
         return Result.success(Unit)
     }
 
@@ -2399,6 +2410,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                     put("text", myMsg.text)
                     if (mediaUrl != null) put("mediaUrl", mediaUrl)
                     if (mediaType != null) put("mediaType", mediaType)
+                    if (sharedPostId != null) put("sharedPostId", sharedPostId)
                 }
                 val req = Request.Builder()
                     .url(endpoint)
@@ -2444,8 +2456,10 @@ class StarPulseRepository(contextParam: Context? = null) {
             try {
                 val endpoint = getProxyEndpoint("/api/messages/read")
                 val payload = JSONObject().apply {
-                    put("user1", partnerId)
-                    put("user2", me.id)
+                    put("senderId", partnerId)
+                    put("readerId", me.id)
+                    put("user1", me.id)
+                    put("user2", partnerId)
                 }
                 val req = Request.Builder()
                     .url(endpoint)
@@ -2578,7 +2592,8 @@ class StarPulseRepository(contextParam: Context? = null) {
         name: String,
         description: String = "",
         iconEmoji: String = "👥",
-        memberIds: List<String> = emptyList()
+        memberIds: List<String> = emptyList(),
+        avatarUrl: String? = null
     ): Result<GroupChat> {
         if (name.isBlank()) {
             return Result.failure(IllegalArgumentException("Group name cannot be blank"))
@@ -2604,6 +2619,7 @@ class StarPulseRepository(contextParam: Context? = null) {
             name = name.trim(),
             description = description.trim(),
             iconEmoji = if (iconEmoji.isNotBlank()) iconEmoji else "👥",
+            avatarUrl = avatarUrl?.takeIf { it.isNotBlank() },
             creatorId = me.id,
             adminIds = listOf(me.id),
             memberIds = allMemberIds,
@@ -2615,10 +2631,34 @@ class StarPulseRepository(contextParam: Context? = null) {
         _groupChats.update { listOf(newGroup) + it.filter { g -> g.id != groupId } }
         _groupChatMessages.update { it + (groupId to listOf(initMsg)) }
         saveAllState()
+        if (!isTestEnvironment()) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().apply {
+                        put("id", groupId)
+                        put("name", newGroup.name)
+                        put("avatarUrl", newGroup.avatarUrl ?: "")
+                        put("creatorId", me.id)
+                        put("memberIds", org.json.JSONArray(allMemberIds))
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(getProxyEndpoint("/api/groups/create"))
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                    httpApiClient.newCall(reqBuilder.build()).execute().close()
+                } catch (_: Exception) {}
+            }
+        }
         return Result.success(newGroup)
     }
 
-    fun sendGroupMessage(groupId: String, text: String): Result<Message> {
+    fun sendGroupMessage(
+        groupId: String,
+        text: String,
+        mediaUrl: String? = null,
+        mediaType: String? = null,
+        sharedPostId: String? = null
+    ): Result<Message> {
         val group = _groupChats.value.find { it.id == groupId }
             ?: return Result.failure(IllegalArgumentException("Group chat not found"))
         val me = _currentUser.value
@@ -2627,7 +2667,7 @@ class StarPulseRepository(contextParam: Context? = null) {
         if (!group.isMember(me.id)) {
             return Result.failure(SecurityException("Unauthorized: You must be a member of this group to send messages"))
         }
-        if (text.isBlank()) {
+        if (text.isBlank() && mediaUrl.isNullOrBlank() && sharedPostId.isNullOrBlank()) {
             return Result.failure(IllegalArgumentException("Message cannot be empty"))
         }
 
@@ -2638,6 +2678,9 @@ class StarPulseRepository(contextParam: Context? = null) {
             groupId = groupId,
             senderName = me.name,
             text = text.trim(),
+            mediaUrl = mediaUrl,
+            mediaType = mediaType,
+            sharedPostId = sharedPostId,
             timestampText = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault()).format(java.util.Date()),
             timestampMs = System.currentTimeMillis(),
             status = MessageStatus.SENT
@@ -2654,6 +2697,27 @@ class StarPulseRepository(contextParam: Context? = null) {
         }
 
         saveAllState()
+        if (!isTestEnvironment()) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().apply {
+                        put("id", msg.id)
+                        put("groupId", groupId)
+                        put("senderId", me.id)
+                        put("senderName", me.name)
+                        put("text", msg.text)
+                        if (mediaUrl != null) put("mediaUrl", mediaUrl)
+                        if (mediaType != null) put("mediaType", mediaType)
+                        if (sharedPostId != null) put("sharedPostId", sharedPostId)
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(getProxyEndpoint("/api/groups/messages/send"))
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                    httpApiClient.newCall(reqBuilder.build()).execute().close()
+                } catch (_: Exception) {}
+            }
+        }
         return Result.success(msg)
     }
 
@@ -2772,6 +2836,22 @@ class StarPulseRepository(contextParam: Context? = null) {
             list.map { if (it.id == groupId) it.copy(unreadCount = 0) else it }
         }
         saveAllState()
+        if (!isTestEnvironment()) {
+            val me = _currentUser.value
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().apply {
+                        put("groupId", groupId)
+                        put("userId", me.id)
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(getProxyEndpoint("/api/groups/messages/read"))
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                    httpApiClient.newCall(reqBuilder.build()).execute().close()
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     // --- Voice & Video Calls Architecture (Prompt 10) ---
@@ -3130,34 +3210,174 @@ class StarPulseRepository(contextParam: Context? = null) {
     // Only the authenticated Owner account (Akash Singh Parihar) can access or execute controls.
     // Changing local names, usernames or data cannot bypass this cryptographic/account check.
 
+    private fun loadStoredOwnerPasswordHash(): String? {
+        val inMem = _accountCredentials["akash_dev"]?.takeIf { it.isNotBlank() }
+        if (inMem != null) return inMem
+        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return null
+        val dedicated = prefs.getString("owner_control_password_hash", null)?.takeIf { it.isNotBlank() }
+        if (dedicated != null) {
+            _accountCredentials["akash_dev"] = dedicated
+            return dedicated
+        }
+        val credsJson = prefs.getString("account_credentials_json", null)
+        if (!credsJson.isNullOrBlank()) {
+            try {
+                val fromMap = JSONObject(credsJson).optString("akash_dev", "").takeIf { it.isNotBlank() }
+                if (fromMap != null) {
+                    _accountCredentials["akash_dev"] = fromMap
+                    prefs.edit().putString("owner_control_password_hash", fromMap).commit()
+                    return fromMap
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun persistOwnerPasswordHash(saltedHash: String) {
+        _accountCredentials["akash_dev"] = saltedHash
+        _isOwnerPasswordConfigured.value = true
+        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return
+        try {
+            val credsObj = JSONObject(prefs.getString("account_credentials_json", "{}") ?: "{}")
+            credsObj.put("akash_dev", saltedHash)
+            prefs.edit()
+                .putString("owner_control_password_hash", saltedHash)
+                .putString("account_credentials_json", credsObj.toString())
+                .commit()
+        } catch (_: Exception) {
+            prefs.edit().putString("owner_control_password_hash", saltedHash).commit()
+        }
+    }
+
+    fun isOwnerPasswordConfigured(): Boolean {
+        val configured = loadStoredOwnerPasswordHash() != null
+        _isOwnerPasswordConfigured.value = configured
+        return configured
+    }
+
+    fun setupOwnerControlPassword(newPassword: String, confirmPassword: String): Result<Unit> {
+        if (!isOwnerAccount()) {
+            return Result.failure(SecurityException("Only the verified Owner account can set the Owner Control Panel password."))
+        }
+        if (isOwnerPasswordConfigured()) {
+            return Result.failure(IllegalStateException("An Owner password is already configured. Unlock or use authorized recovery to reset it."))
+        }
+        val clean = newPassword.trim()
+        val cleanConfirm = confirmPassword.trim()
+        if (clean.length < 6) {
+            return Result.failure(IllegalArgumentException("Owner password must be at least 6 characters long."))
+        }
+        if (clean != cleanConfirm) {
+            return Result.failure(IllegalArgumentException("Passwords do not match."))
+        }
+        val salted = hashPassword(clean)
+        persistOwnerPasswordHash(salted)
+        _isModeratorAuthenticated.value = true
+        context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("is_moderator_authenticated", true)?.commit()
+        return Result.success(Unit)
+    }
+
+    fun changeOwnerControlPassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String
+    ): Result<Unit> {
+        if (!isOwnerAccount()) {
+            return Result.failure(SecurityException("Only the verified Owner account can change this password."))
+        }
+        val existingHash = loadStoredOwnerPasswordHash()
+            ?: return Result.failure(IllegalStateException("Owner password is not set yet. Complete manual setup first."))
+        val cleanCur = currentPassword.trim()
+        if (cleanCur.isEmpty() || !verifyPasswordHash(cleanCur, existingHash)) {
+            return Result.failure(IllegalArgumentException("Current Owner password is incorrect."))
+        }
+        val cleanNew = newPassword.trim()
+        val cleanConfirm = confirmPassword.trim()
+        if (cleanNew.length < 6) {
+            return Result.failure(IllegalArgumentException("New password must be at least 6 characters long."))
+        }
+        if (cleanNew != cleanConfirm) {
+            return Result.failure(IllegalArgumentException("New passwords do not match."))
+        }
+        if (cleanNew == cleanCur) {
+            return Result.failure(IllegalArgumentException("New password must differ from current password."))
+        }
+        val salted = hashPassword(cleanNew)
+        persistOwnerPasswordHash(salted)
+        return Result.success(Unit)
+    }
+
+    fun clearLocalOwnerPasswordAfterVerifiedRecovery() {
+        _accountCredentials.remove("akash_dev")
+        _isOwnerPasswordConfigured.value = false
+        _isModeratorAuthenticated.value = false
+        ownerAuthToken = null
+        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return
+        try {
+            val credsObj = JSONObject(prefs.getString("account_credentials_json", "{}") ?: "{}")
+            credsObj.remove("akash_dev")
+            prefs.edit()
+                .remove("owner_control_password_hash")
+                .putString("account_credentials_json", credsObj.toString())
+                .putBoolean("is_moderator_authenticated", false)
+                .remove("owner_auth_bearer_token")
+                .commit()
+        } catch (_: Exception) {
+            prefs.edit()
+                .remove("owner_control_password_hash")
+                .putBoolean("is_moderator_authenticated", false)
+                .remove("owner_auth_bearer_token")
+                .commit()
+        }
+    }
+
+    fun setOwnerAuthToken(token: String?, passkeyUsedForOfflineCache: String? = null) {
+        ownerAuthToken = token
+        context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.apply {
+            if (!token.isNullOrBlank()) putString("owner_auth_bearer_token", token) else remove("owner_auth_bearer_token")
+        }?.commit()
+        if (!token.isNullOrBlank() && isOwnerAccount()) {
+            if (!passkeyUsedForOfflineCache.isNullOrBlank()) {
+                val salted = hashPassword(passkeyUsedForOfflineCache.trim())
+                persistOwnerPasswordHash(salted)
+            }
+            _isModeratorAuthenticated.value = true
+            context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?.edit()?.putBoolean("is_moderator_authenticated", true)?.commit()
+        }
+    }
+
+    fun getOwnerAuthToken(): String? = ownerAuthToken
+
     fun isOwnerAccount(): Boolean {
         return _currentUser.value.id == OFFICIAL_OWNER_ID && _currentUser.value.isOwner
     }
 
     fun authenticateModerator(enteredCode: String): Boolean {
-        // Strict Owner Check: User must be on the official owner account
+        // Strict Owner Check: User must be on the official owner account (zero hardcoded PIN fallback)
         if (!isOwnerAccount()) return false
 
         val clean = enteredCode.trim()
-        val inputHash = hashPassword(clean)
-        val ownerCredHash = _accountCredentials["akash_dev"]
-            ?: context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                ?.getString("account_credentials_json", null)?.let {
-                    try { org.json.JSONObject(it).optString("akash_dev", "").ifEmpty { null } } catch (_: Exception) { null }
-                }
-        val isValid = (ownerCredHash != null && inputHash == ownerCredHash) || inputHash == OWNER_PIN_HASH
+        if (clean.isEmpty()) return false
+        val ownerCredHash = loadStoredOwnerPasswordHash()
+        val isValid = ownerCredHash != null && verifyPasswordHash(clean, ownerCredHash)
         if (isValid) {
             _isModeratorAuthenticated.value = true
             context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                ?.edit()?.putBoolean("is_moderator_authenticated", true)?.apply()
+                ?.edit()?.putBoolean("is_moderator_authenticated", true)?.commit()
         }
         return isValid
     }
 
     fun lockModeratorSession() {
         _isModeratorAuthenticated.value = false
+        ownerAuthToken = null
         context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            ?.edit()?.putBoolean("is_moderator_authenticated", false)?.apply()
+            ?.edit()
+            ?.putBoolean("is_moderator_authenticated", false)
+            ?.remove("owner_auth_bearer_token")
+            ?.commit()
     }
 
     fun updateUserStats(
@@ -3631,31 +3851,35 @@ class StarPulseRepository(contextParam: Context? = null) {
         }
         saveAllState()
 
-        // Sync moderation action to backend
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val serverUrl = (signalingService as? com.example.calling.WebSocketSignalingService)?.getServerUrl()
-                    ?: "ws://10.0.2.2:8080/ws"
-                val httpUrl = serverUrl.replace("ws://", "http://").replace("wss://", "https://").replace("/ws", "/api/safety/moderate")
-                val url = java.net.URL(httpUrl)
-                val conn = url.openConnection() as java.net.HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.connectTimeout = 4000
-                conn.readTimeout = 4000
-                conn.doOutput = true
-                val jsonPayload = org.json.JSONObject().apply {
-                    put("reportId", reportId)
-                    put("action", actionTaken)
-                    put("notes", notes)
-                    put("passcode", "1234")
-                }
-                conn.outputStream.use { os ->
-                    os.write(jsonPayload.toString().toByteArray(Charsets.UTF_8))
-                }
-                conn.responseCode
-                conn.disconnect()
-            } catch (_: Exception) {}
+        // Sync moderation action to backend using verified Owner Bearer token
+        val bearerToken = ownerAuthToken
+        if (!bearerToken.isNullOrBlank() && !isTestEnvironment()) {
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val serverUrl = (signalingService as? com.example.calling.WebSocketSignalingService)?.getServerUrl()
+                        ?: "ws://10.0.2.2:8080/ws"
+                    val httpUrl = serverUrl.replace("ws://", "http://").replace("wss://", "https://").replace("/ws", "/api/safety/moderate")
+                    val url = java.net.URL(httpUrl)
+                    val conn = url.openConnection() as java.net.HttpURLConnection
+                    conn.requestMethod = "POST"
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    conn.setRequestProperty("Authorization", "Bearer $bearerToken")
+                    conn.setRequestProperty("X-User-Id", _currentUser.value.id)
+                    conn.connectTimeout = 4000
+                    conn.readTimeout = 4000
+                    conn.doOutput = true
+                    val jsonPayload = JSONObject().apply {
+                        put("reportId", reportId)
+                        put("action", actionTaken)
+                        put("notes", notes)
+                    }
+                    conn.outputStream.use { os ->
+                        os.write(jsonPayload.toString().toByteArray(Charsets.UTF_8))
+                    }
+                    conn.responseCode
+                    conn.disconnect()
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -3704,6 +3928,12 @@ class StarPulseRepository(contextParam: Context? = null) {
                 editor.putBoolean("user_is_moderator", me.isModerator)
                 editor.putBoolean("user_is_owner", me.isOwner)
                 editor.putBoolean("user_is_verified", me.isVerified)
+                editor.putString("user_close_friends_json", org.json.JSONArray(me.closeFriendsIds).toString())
+                if (!me.authToken.isNullOrBlank()) {
+                    editor.putString("user_auth_token", me.authToken)
+                } else {
+                    editor.remove("user_auth_token")
+                }
                 if (me.avatarUri != null) {
                     editor.putString("user_avatar_uri", me.avatarUri)
                 } else {
@@ -3843,6 +4073,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                     obj.put("isLiked", p.isLiked)
                     obj.put("isSaved", p.isSaved)
                     obj.put("isPinned", p.isPinned)
+                    obj.put("privacy", p.privacy.name)
                     obj.put("timestampText", p.timestampText)
                     if (p.audioTrack != null) {
                         obj.put("audioTitle", p.audioTrack.title)
@@ -3954,6 +4185,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                     gObj.put("name", grp.name)
                     gObj.put("description", grp.description)
                     gObj.put("iconEmoji", grp.iconEmoji)
+                    if (!grp.avatarUrl.isNullOrBlank()) gObj.put("avatarUrl", grp.avatarUrl)
                     gObj.put("creatorId", grp.creatorId)
                     gObj.put("adminIds", org.json.JSONArray(grp.adminIds))
                     gObj.put("memberIds", org.json.JSONArray(grp.memberIds))
@@ -3966,6 +4198,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                         lmObj.put("senderId", lm.senderId)
                         lmObj.put("senderName", lm.senderName ?: "")
                         lmObj.put("text", lm.text)
+                        if (lm.mediaUrl != null) lmObj.put("mediaUrl", lm.mediaUrl)
+                        if (lm.mediaType != null) lmObj.put("mediaType", lm.mediaType)
+                        if (lm.sharedPostId != null) lmObj.put("sharedPostId", lm.sharedPostId)
                         lmObj.put("timestampText", lm.timestampText)
                         lmObj.put("status", lm.status.name)
                         gObj.put("lastMessage", lmObj)
@@ -3984,6 +4219,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                         mObj.put("senderName", m.senderName ?: "")
                         mObj.put("groupId", groupId)
                         mObj.put("text", m.text)
+                        if (m.mediaUrl != null) mObj.put("mediaUrl", m.mediaUrl)
+                        if (m.mediaType != null) mObj.put("mediaType", m.mediaType)
+                        if (m.sharedPostId != null) mObj.put("sharedPostId", m.sharedPostId)
                         mObj.put("timestampText", m.timestampText)
                         mObj.put("status", m.status.name)
                         msgArr.put(mObj)
@@ -4195,6 +4433,24 @@ class StarPulseRepository(contextParam: Context? = null) {
     private fun loadAllPersistedState() {
         val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return
         try {
+            // Always restore saved credentials and owner auth state regardless of user_name presence
+            val credsJsonEarly = prefs.getString("account_credentials_json", null)
+            if (credsJsonEarly != null) {
+                val cObj = org.json.JSONObject(credsJsonEarly)
+                val keys = cObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    _accountCredentials[k] = cObj.getString(k)
+                }
+            }
+            val dedicatedOwnerHash = prefs.getString("owner_control_password_hash", null)
+            if (!dedicatedOwnerHash.isNullOrBlank()) {
+                _accountCredentials["akash_dev"] = dedicatedOwnerHash
+            }
+            _isOwnerPasswordConfigured.value = _accountCredentials["akash_dev"]?.isNotBlank() == true
+            _isModeratorAuthenticated.value = prefs.getBoolean("is_moderator_authenticated", false)
+            ownerAuthToken = prefs.getString("owner_auth_bearer_token", null)
+
             if (!prefs.contains("user_name") && !prefs.contains("saved_accounts_json") && !prefs.contains("active_account_id")) return
 
             val savedName = prefs.getString("user_name", "Akash Singh Parihar") ?: "Akash Singh Parihar"
@@ -4272,8 +4528,8 @@ class StarPulseRepository(contextParam: Context? = null) {
                         durationSeconds = fso.optInt("durationSeconds", 30),
                         category = fso.optString("category", "Trending"),
                         licenseInfo = fso.optString("licenseInfo", "Creator Royalty-Free License"),
-                        uriString = fso.optString("uriString", null).takeIf { !it.isNullOrBlank() },
-                        spotifyExternalUrl = fso.optString("spotifyExternalUrl", null).takeIf { !it.isNullOrBlank() }
+                        uriString = fso.optString("uriString", "").takeIf { it.isNotBlank() },
+                        spotifyExternalUrl = fso.optString("spotifyExternalUrl", "").takeIf { it.isNotBlank() }
                     )
                 } catch (_: Exception) { null }
             } else null
@@ -4314,6 +4570,13 @@ class StarPulseRepository(contextParam: Context? = null) {
                     }
                 } catch (_: Exception) {}
             }
+
+            val restoredCloseFriends = mutableListOf<String>()
+            try {
+                val cfArr = org.json.JSONArray(prefs.getString("user_close_friends_json", "[]") ?: "[]")
+                for (ci in 0 until cfArr.length()) restoredCloseFriends.add(cfArr.getString(ci))
+            } catch (_: Exception) {}
+            val savedAuthToken = prefs.getString("user_auth_token", null)
 
             _currentUser.value = _currentUser.value.copy(
                 id = savedId,
@@ -4357,7 +4620,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                 email = email,
                 selectedCategories = categoriesList,
                 hiddenBadgeIds = hiddenBadgesList,
-                favouriteSong = favSong
+                favouriteSong = favSong,
+                closeFriendsIds = restoredCloseFriends,
+                authToken = savedAuthToken
             )
 
             // Load multi-accounts on this device
@@ -4568,6 +4833,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                             isLiked = o.optBoolean("isLiked", false),
                             isSaved = o.optBoolean("isSaved", false),
                             isPinned = o.optBoolean("isPinned", false),
+                            privacy = PostPrivacy.fromWire(o.optString("privacy", "PUBLIC")),
                             timestampText = o.optString("timestampText", "Recently"),
                             comments = run {
                                 val commList = mutableListOf<Comment>()
@@ -4966,6 +5232,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                             senderId = lmObj.getString("senderId"),
                             senderName = lmObj.optString("senderName", ""),
                             text = lmObj.getString("text"),
+                            mediaUrl = if (lmObj.has("mediaUrl") && !lmObj.isNull("mediaUrl")) lmObj.getString("mediaUrl") else null,
+                            mediaType = if (lmObj.has("mediaType") && !lmObj.isNull("mediaType")) lmObj.getString("mediaType") else null,
+                            sharedPostId = if (lmObj.has("sharedPostId") && !lmObj.isNull("sharedPostId")) lmObj.getString("sharedPostId") else null,
                             timestampText = lmObj.optString("timestampText", "Recently"),
                             status = status
                         )
@@ -4976,6 +5245,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                             name = gObj.getString("name"),
                             description = gObj.optString("description", ""),
                             iconEmoji = gObj.optString("iconEmoji", "👥"),
+                            avatarUrl = if (gObj.has("avatarUrl") && !gObj.isNull("avatarUrl")) gObj.getString("avatarUrl").ifEmpty { null } else null,
                             creatorId = gObj.getString("creatorId"),
                             adminIds = aList,
                             memberIds = mList,
@@ -5009,6 +5279,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                                 senderName = mObj.optString("senderName", ""),
                                 groupId = gid,
                                 text = mObj.getString("text"),
+                                mediaUrl = if (mObj.has("mediaUrl") && !mObj.isNull("mediaUrl")) mObj.getString("mediaUrl") else null,
+                                mediaType = if (mObj.has("mediaType") && !mObj.isNull("mediaType")) mObj.getString("mediaType") else null,
+                                sharedPostId = if (mObj.has("sharedPostId") && !mObj.isNull("sharedPostId")) mObj.getString("sharedPostId") else null,
                                 timestampText = mObj.optString("timestampText", "Recently"),
                                 status = status
                             )
@@ -5167,12 +5440,34 @@ class StarPulseRepository(contextParam: Context? = null) {
     }
 
     // --- SECURE PASSWORD AUTHENTICATION & REGISTRATION (Section 2, 3, 4) ---
-    private val _accountCredentials = mutableMapOf<String, String>()
 
-    private fun hashPassword(password: String, salt: String = "akash_social_salt"): String {
+    private fun hashPassword(password: String): String {
+        val random = java.security.SecureRandom()
+        val salt = ByteArray(16)
+        random.nextBytes(salt)
+        val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 65536, 256)
+        val derived = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val hashHex = derived.joinToString("") { "%02x".format(it) }
+        return "pbkdf2\$$saltHex\$$hashHex"
+    }
+
+    private fun verifyPasswordHash(password: String, stored: String): Boolean {
+        if (stored.startsWith("pbkdf2$")) {
+            val parts = stored.split("$")
+            if (parts.size != 3) return false
+            val saltBytes = parts[1].chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            val expectedHex = parts[2]
+            val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), saltBytes, 65536, 256)
+            val derived = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            val candidateHex = derived.joinToString("") { "%02x".format(it) }
+            return java.security.MessageDigest.isEqual(candidateHex.toByteArray(Charsets.UTF_8), expectedHex.toByteArray(Charsets.UTF_8))
+        }
+        // Backward-compatible verification for previously stored SHA-256 credentials
         val md = java.security.MessageDigest.getInstance("SHA-256")
-        val bytes = md.digest((password + salt).toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
+        val bytes = md.digest((password + "akash_social_salt").toByteArray(Charsets.UTF_8))
+        val legacyHex = bytes.joinToString("") { "%02x".format(it) }
+        return java.security.MessageDigest.isEqual(legacyHex.toByteArray(Charsets.UTF_8), stored.toByteArray(Charsets.UTF_8))
     }
 
     fun isUsernameAvailable(username: String): Boolean {
@@ -5216,7 +5511,7 @@ class StarPulseRepository(contextParam: Context? = null) {
             val credsJson = prefs?.getString("account_credentials_json", "{}") ?: "{}"
             val credsObj = org.json.JSONObject(credsJson)
             credsObj.put(cleanUsername, hashedPassword)
-            prefs?.edit()?.putString("account_credentials_json", credsObj.toString())?.apply()
+            prefs?.edit()?.putString("account_credentials_json", credsObj.toString())?.commit()
         } catch (_: Exception) {}
 
         val displayName = cleanUsername.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
@@ -5282,6 +5577,7 @@ class StarPulseRepository(contextParam: Context? = null) {
             } catch (_: Exception) {}
         }
         saveAllState()
+        syncAuthToBackend("/api/auth/register", newUser, password)
         return Result.success(newUser)
     }
 
@@ -5300,12 +5596,11 @@ class StarPulseRepository(contextParam: Context? = null) {
 
         val savedHash = _accountCredentials[cleanUsername]
             ?: if (credsObj.has(cleanUsername)) credsObj.getString(cleanUsername) else null
-        val inputHash = hashPassword(password)
 
         if (savedHash == null) {
             return Result.failure(Exception("Account not found for $cleanUsername. Please register first."))
         }
-        if (savedHash != inputHash) {
+        if (!verifyPasswordHash(password, savedHash)) {
             return Result.failure(Exception("Incorrect password for $cleanUsername. Please try again."))
         }
 
@@ -5386,7 +5681,23 @@ class StarPulseRepository(contextParam: Context? = null) {
     }
 
     fun hasCompletedTour(): Boolean {
-        return context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.getBoolean("has_completed_first_time_tour", false) ?: false
+        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs?.getBoolean("tour_permanently_dismissed", false) == true) return true
+        return prefs?.getBoolean("has_completed_first_time_tour", false) ?: false
+    }
+
+    fun isTourPermanentlyDismissed(): Boolean {
+        return context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.getBoolean("tour_permanently_dismissed", false) ?: false
+    }
+
+    fun setTourPermanentlyDismissed(dismissed: Boolean) {
+        context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()
+            ?.putBoolean("tour_permanently_dismissed", dismissed)
+            ?.apply {
+                if (dismissed) putBoolean("has_completed_first_time_tour", true)
+            }
+            ?.apply()
     }
 
     fun setTourCompleted(completed: Boolean = true) {
@@ -5409,37 +5720,8 @@ class StarPulseRepository(contextParam: Context? = null) {
     private val _updateCheckResult = MutableStateFlow<UpdateCheckResult?>(null)
     val updateCheckResult: StateFlow<UpdateCheckResult?> = _updateCheckResult.asStateFlow()
 
-    fun checkForUpdates(manualCheck: Boolean = false): UpdateCheckResult {
-        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val customApkUrl = prefs?.getString("custom_apk_download_url", null)
-        val ownerLatestName = prefs?.getString("owner_latest_version_name", null)
-        val ownerLatestCode = prefs?.getInt("owner_latest_version_code", -1) ?: -1
-        val ownerMinCode = prefs?.getInt("owner_min_version_code", -1) ?: -1
-        val ownerNotes = prefs?.getString("owner_release_notes", null)
-        val ownerMandatory = prefs?.getBoolean("owner_is_mandatory", false) ?: false
-        val ownerEnabled = prefs?.getBoolean("owner_update_enabled", true) ?: true
-
-        var currentManifest = _updateManifest.value
-        if (customApkUrl != null) {
-            currentManifest = currentManifest.copy(apkDownloadUrl = customApkUrl)
-        }
-        if (ownerLatestCode > 0 && ownerLatestName != null) {
-            currentManifest = currentManifest.copy(
-                latestVersionName = ownerLatestName,
-                latestVersionCode = ownerLatestCode,
-                minSupportedVersionCode = if (ownerMinCode > 0) ownerMinCode else currentManifest.minSupportedVersionCode,
-                releaseNotes = ownerNotes ?: currentManifest.releaseNotes,
-                isMandatory = ownerMandatory,
-                updateEnabled = ownerEnabled
-            )
-        }
-
-        if (!currentManifest.updateEnabled) {
-            _updateCheckResult.value = UpdateCheckResult.Latest
-            return UpdateCheckResult.Latest
-        }
-
-        val currentVersionCode: Int = try {
+    private fun getInstalledVersionCode(): Int {
+        return try {
             val ctx = context
             if (ctx != null) {
                 val pInfo = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
@@ -5453,11 +5735,45 @@ class StarPulseRepository(contextParam: Context? = null) {
         } catch (_: Exception) {
             1
         }
+    }
 
+    fun checkForUpdates(manualCheck: Boolean = false): UpdateCheckResult {
+        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val customApkUrl = prefs?.getString("custom_apk_download_url", null)
+        val ownerLatestName = prefs?.getString("owner_latest_version_name", null)
+        val ownerLatestCode = prefs?.getInt("owner_latest_version_code", -1) ?: -1
+        val ownerMinCode = prefs?.getInt("owner_min_version_code", -1) ?: -1
+        val ownerNotes = prefs?.getString("owner_release_notes", null)
+        val ownerMandatory = prefs?.getBoolean("owner_is_mandatory", false) ?: false
+        val ownerEnabled = prefs?.getBoolean("owner_update_enabled", false) ?: false
+        val ownerHasPublished = prefs?.getBoolean("owner_has_published_update", false) ?: false
+
+        var currentManifest = _updateManifest.value
+        if (customApkUrl != null) {
+            currentManifest = currentManifest.copy(apkDownloadUrl = customApkUrl)
+        }
+        if (ownerLatestCode > 0 && ownerLatestName != null) {
+            currentManifest = currentManifest.copy(
+                latestVersionName = ownerLatestName,
+                latestVersionCode = ownerLatestCode,
+                minSupportedVersionCode = if (ownerMinCode > 0) ownerMinCode else currentManifest.minSupportedVersionCode,
+                releaseNotes = ownerNotes ?: currentManifest.releaseNotes,
+                isMandatory = ownerMandatory,
+                updateEnabled = ownerEnabled,
+                hasPublishedUpdate = ownerHasPublished
+            )
+        }
+
+        if (!currentManifest.updateEnabled || !currentManifest.hasPublishedUpdate) {
+            _updateCheckResult.value = if (manualCheck) UpdateCheckResult.Latest else null
+            return UpdateCheckResult.Latest
+        }
+
+        val currentVersionCode = getInstalledVersionCode()
         val currentVersionName: String = try {
-            context?.packageManager?.getPackageInfo(context?.packageName ?: "", 0)?.versionName ?: "1.0.0"
+            context?.packageManager?.getPackageInfo(context?.packageName ?: "", 0)?.versionName ?: BuildConfig.VERSION_NAME
         } catch (_: Exception) {
-            "1.0.0"
+            "2.0"
         }
 
         val isMandatoryUpdate = currentVersionCode < currentManifest.minSupportedVersionCode || currentManifest.isMandatory
@@ -5468,7 +5784,7 @@ class StarPulseRepository(contextParam: Context? = null) {
         val isCooldownActive = if (currentManifest.latestVersionCode > dismissedVersion) {
             false
         } else {
-            (now - dismissedTime) < (24 * 60 * 60 * 1000L) // 24-hour reminder interval for optional updates
+            (now - dismissedTime) < (24 * 60 * 60 * 1000L)
         }
 
         val result: UpdateCheckResult? = if (currentManifest.latestVersionCode > currentVersionCode) {
@@ -5489,31 +5805,63 @@ class StarPulseRepository(contextParam: Context? = null) {
         return result ?: UpdateCheckResult.Latest
     }
 
-    fun updateOwnerReleaseManifest(newManifest: UpdateManifest): Result<Unit> {
+    fun updateOwnerReleaseManifest(newManifest: UpdateManifest, markPublished: Boolean = true): Result<Unit> {
         val me = _currentUser.value
         if (!me.isOwner && me.id != OFFICIAL_OWNER_ID) {
             return Result.failure(Exception("Only the verified owner can configure release manifests."))
         }
-        _updateManifest.value = newManifest
+        val installedCode = getInstalledVersionCode()
+        val shouldPublish = newManifest.hasPublishedUpdate || (markPublished && newManifest.latestVersionCode > installedCode)
+        val effectiveEnabled = if (markPublished && shouldPublish) true else newManifest.updateEnabled
+        val finalManifest = newManifest.copy(
+            updateEnabled = effectiveEnabled,
+            hasPublishedUpdate = shouldPublish
+        )
+        _updateManifest.value = finalManifest
         context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()
-            ?.putString("owner_latest_version_name", newManifest.latestVersionName)
-            ?.putInt("owner_latest_version_code", newManifest.latestVersionCode)
-            ?.putInt("owner_min_version_code", newManifest.minSupportedVersionCode)
-            ?.putString("owner_apk_download_url", newManifest.apkDownloadUrl)
-            ?.putString("owner_release_notes", newManifest.releaseNotes)
-            ?.putBoolean("owner_is_mandatory", newManifest.isMandatory)
-            ?.putBoolean("owner_update_enabled", newManifest.updateEnabled)
+            ?.putString("owner_latest_version_name", finalManifest.latestVersionName)
+            ?.putInt("owner_latest_version_code", finalManifest.latestVersionCode)
+            ?.putInt("owner_min_version_code", finalManifest.minSupportedVersionCode)
+            ?.putString("owner_apk_download_url", finalManifest.apkDownloadUrl)
+            ?.putString("owner_release_notes", finalManifest.releaseNotes)
+            ?.putBoolean("owner_is_mandatory", finalManifest.isMandatory)
+            ?.putBoolean("owner_update_enabled", finalManifest.updateEnabled)
+            ?.putBoolean("owner_has_published_update", finalManifest.hasPublishedUpdate)
             ?.commit()
         postNotification(
             NotificationItem(
-                id = "notif_announcement_${newManifest.latestVersionCode}_${System.currentTimeMillis()}",
+                id = "notif_announcement_${finalManifest.latestVersionCode}_${System.currentTimeMillis()}",
                 type = NotifType.SYSTEM_ANNOUNCEMENT,
-                title = "Official Release: v${newManifest.latestVersionName} Announced! 📢",
-                description = newManifest.releaseNotes.take(120),
+                title = "Official Release: v${finalManifest.latestVersionName} Announced! 📢",
+                description = finalManifest.releaseNotes.take(120),
                 timestampText = "Just now",
                 recipientUserId = me.id
             )
         )
+        val bearer = ownerAuthToken
+        if (!bearer.isNullOrBlank() && !isTestEnvironment()) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().apply {
+                        put("latestVersionName", finalManifest.latestVersionName)
+                        put("latestVersionCode", finalManifest.latestVersionCode)
+                        put("minSupportedVersionCode", finalManifest.minSupportedVersionCode)
+                        put("isMandatory", finalManifest.isMandatory)
+                        put("updateEnabled", finalManifest.updateEnabled)
+                        put("hasPublishedUpdate", finalManifest.hasPublishedUpdate)
+                        put("releaseNotes", finalManifest.releaseNotes)
+                        put("downloadUrl", finalManifest.apkDownloadUrl)
+                    }
+                    val req = Request.Builder()
+                        .url(getProxyEndpoint("/api/app/version"))
+                        .addHeader("Authorization", "Bearer $bearer")
+                        .addHeader("X-User-Id", me.id)
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                    httpApiClient.newCall(req).execute().close()
+                } catch (_: Exception) {}
+            }
+        }
         return Result.success(Unit)
     }
 
@@ -6060,14 +6408,7 @@ class StarPulseRepository(contextParam: Context? = null) {
         val meId = _currentUser.value.id
 
         fun isPostSearchVisible(post: Post): Boolean {
-            if (post.authorId in blockedIds || post.authorId in restrictedIds) return false
-            if (post.authorId == meId) return true
-            val author = getUserById(post.authorId)
-            if (author != null) {
-                if (author.isBlocked || author.isRestricted) return false
-                if (author.privacySettings.isPrivateAccount && !author.isFriend) return false
-            }
-            return true
+            return canViewerSeePost(_currentUser.value.id, post)
         }
 
         // 2. Posts (Non-Reels: PHOTO, VIDEO, STORY)
@@ -6132,6 +6473,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                     put("videoCropAspect", post.videoCropAspect ?: "")
                     put("trimStartMs", post.trimStartMs)
                     put("trimEndMs", post.trimEndMs)
+                    put("privacy", post.privacy.name)
                 }
                 val req = Request.Builder()
                     .url(getProxyEndpoint("/api/posts"))
@@ -6151,8 +6493,8 @@ class StarPulseRepository(contextParam: Context? = null) {
         val user = if (userId == _currentUser.value.id) _currentUser.value else _creators.value.find { it.id == userId } ?: _currentUser.value
         val userInterests = user.selectedCategories
 
-        // Base candidate posts
-        var candidatePosts = _posts.value
+        // Base candidate posts (strictly honoring PostPrivacy & block restrictions)
+        var candidatePosts = _posts.value.filter { canViewerSeePost(userId, it) }
 
         // Category filter if selected and not "All"
         if (!category.isNullOrBlank() && !category.equals("All", ignoreCase = true)) {
@@ -6569,6 +6911,431 @@ class StarPulseRepository(contextParam: Context? = null) {
                     .post(payload.toString().toRequestBody("application/json".toMediaType()))
                     .build()
                 httpApiClient.newCall(req).execute().close()
+            } catch (_: Exception) {}
+        }
+    }
+
+    // --- POST PRIVACY & CLOSE FRIENDS ENFORCEMENT ---
+
+    fun canViewerSeePost(viewerId: String, post: Post): Boolean {
+        if (post.authorId in _blockedUserIds.value || post.authorId in _restrictedUserIds.value) return false
+        if (post.authorId == viewerId) return true
+        val author = getUserById(post.authorId)
+        if (author != null && (author.isBlocked || author.isRestricted)) return false
+        return when (post.privacy) {
+            PostPrivacy.PUBLIC -> {
+                if (author?.privacySettings?.isPrivateAccount == true) {
+                    author.isFriend || author.isCurrentUserFan || author.isFanOfCurrentUser
+                } else true
+            }
+            PostPrivacy.PRIVATE -> {
+                author != null && (author.isFriend || (author.isCurrentUserFan && author.isFanOfCurrentUser))
+            }
+            PostPrivacy.CLOSE_FRIENDS -> {
+                author != null && viewerId in author.closeFriendsIds
+            }
+        }
+    }
+
+    fun getPostByIdVisible(postId: String): Post? {
+        val post = _posts.value.find { it.id == postId } ?: return null
+        return if (canViewerSeePost(_currentUser.value.id, post)) post else null
+    }
+
+    fun isCloseFriend(targetUserId: String): Boolean {
+        return targetUserId in _currentUser.value.closeFriendsIds
+    }
+
+    fun toggleCloseFriend(targetUserId: String): Result<Boolean> {
+        val me = _currentUser.value
+        if (targetUserId == me.id || targetUserId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid creator ID"))
+        }
+        val currentList = me.closeFriendsIds.toMutableList()
+        val nowAdded = if (targetUserId in currentList) {
+            currentList.remove(targetUserId)
+            false
+        } else {
+            currentList.add(targetUserId)
+            true
+        }
+        _currentUser.value = me.copy(closeFriendsIds = currentList)
+        saveAllState()
+        if (!isTestEnvironment()) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().apply {
+                        put("userId", me.id)
+                        put("closeFriendsIds", org.json.JSONArray(currentList))
+                    }
+                    val req = Request.Builder()
+                        .url(getProxyEndpoint("/api/users/close-friends"))
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                    httpApiClient.newCall(req).execute().close()
+                } catch (_: Exception) {}
+            }
+        }
+        return Result.success(nowAdded)
+    }
+
+    fun updateGroupChatDetails(groupId: String, name: String? = null, avatarUrl: String? = null): Result<GroupChat> {
+        val group = _groupChats.value.find { it.id == groupId }
+            ?: return Result.failure(IllegalArgumentException("Group not found"))
+        val me = _currentUser.value
+        if (!group.isMember(me.id)) {
+            return Result.failure(SecurityException("Only group members can update group info."))
+        }
+        val updated = group.copy(
+            name = name?.trim()?.takeIf { it.isNotEmpty() } ?: group.name,
+            avatarUrl = avatarUrl ?: group.avatarUrl
+        )
+        _groupChats.update { list -> list.map { if (it.id == groupId) updated else it } }
+        saveAllState()
+        if (!isTestEnvironment()) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().apply {
+                        put("groupId", groupId)
+                        put("userId", me.id)
+                        if (name != null) put("name", updated.name)
+                        if (avatarUrl != null) put("avatarUrl", avatarUrl)
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(getProxyEndpoint("/api/groups/update"))
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                    httpApiClient.newCall(reqBuilder.build()).execute().close()
+                } catch (_: Exception) {}
+            }
+        }
+        return Result.success(updated)
+    }
+
+    private fun syncAuthToBackend(path: String, user: User, password: String) {
+        if (isTestEnvironment()) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val payload = JSONObject().apply {
+                    put("userId", user.id)
+                    put("username", user.username.removePrefix("@"))
+                    put("name", user.name)
+                    put("bio", user.bio)
+                    put("password", password)
+                }
+                val req = Request.Builder()
+                    .url(getProxyEndpoint(path))
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpApiClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val json = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                        val token = json.optString("token", "")
+                        if (token.isNotBlank() && _currentUser.value.id == user.id) {
+                            _currentUser.value = _currentUser.value.copy(authToken = token)
+                            saveAllState()
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun syncPremiumClaimToBackend(path: String, user: User) {
+        if (isTestEnvironment()) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val profilePayload = JSONObject().apply {
+                    put("userId", user.id)
+                    put("name", user.name)
+                    put("username", user.username.removePrefix("@"))
+                    put("bio", user.bio)
+                    put("fansCount", user.fansCount)
+                    put("friendsCount", user.friendsCount)
+                    put("totalReach", user.totalReach)
+                }
+                httpApiClient.newCall(
+                    Request.Builder()
+                        .url(getProxyEndpoint("/api/users/profile"))
+                        .post(profilePayload.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().close()
+
+                val claimPayload = JSONObject().apply { put("userId", user.id) }
+                val reqBuilder = Request.Builder()
+                    .url(getProxyEndpoint(path))
+                    .post(claimPayload.toString().toRequestBody("application/json".toMediaType()))
+                user.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                httpApiClient.newCall(reqBuilder.build()).execute().close()
+            } catch (_: Exception) {}
+        }
+    }
+
+    // --- FEEDBACK & GEMINI AI FEEDBACK ASSISTANT + PRIVACY-FIRST OWNER AI REVIEW ---
+
+    private val _feedbackItems = MutableStateFlow<List<FeedbackItem>>(emptyList())
+    val feedbackItems: StateFlow<List<FeedbackItem>> = _feedbackItems.asStateFlow()
+
+    private val _ownerFeedbackItems = MutableStateFlow<List<FeedbackItem>>(emptyList())
+    val ownerFeedbackItems: StateFlow<List<FeedbackItem>> = _ownerFeedbackItems.asStateFlow()
+
+    private val _aiActivityEntries = MutableStateFlow<List<AiActivityEntry>>(emptyList())
+    val aiActivityEntries: StateFlow<List<AiActivityEntry>> = _aiActivityEntries.asStateFlow()
+
+    private val _aiReviewAuditLogs = MutableStateFlow<List<AiReviewAuditEntry>>(emptyList())
+    val aiReviewAuditLogs: StateFlow<List<AiReviewAuditEntry>> = _aiReviewAuditLogs.asStateFlow()
+
+    private val _aiReviewPrivacyBoundary = MutableStateFlow(
+        "Strict Privacy Isolation Active: Owner AI Review displays ONLY AI Assistant interactions (AI Studio, AI Chat, AI Feedback Assistant). Private Direct Messages (DMs) and Group Chats are completely isolated and inaccessible."
+    )
+    val aiReviewPrivacyBoundary: StateFlow<String> = _aiReviewPrivacyBoundary.asStateFlow()
+
+    private fun parseFeedbackJson(o: JSONObject): FeedbackItem {
+        val aiObj = o.optJSONObject("aiReply")
+        val aiReply = if (aiObj != null) {
+            val queriesList = mutableListOf<String>()
+            val queriesArr = aiObj.optJSONArray("searchQueries")
+            if (queriesArr != null) {
+                for (i in 0 until queriesArr.length()) {
+                    val q = queriesArr.optString(i).trim()
+                    if (q.isNotEmpty() && q !in queriesList) queriesList.add(q)
+                }
+            }
+            val sourcesList = mutableListOf<AiSourceCitation>()
+            val seenUrls = mutableSetOf<String>()
+            val sourcesArr = aiObj.optJSONArray("sources")
+            if (sourcesArr != null) {
+                for (i in 0 until sourcesArr.length()) {
+                    val sObj = sourcesArr.optJSONObject(i) ?: continue
+                    val rawUrl = sObj.optString("url").trim()
+                    if ((rawUrl.startsWith("https://", ignoreCase = true) || rawUrl.startsWith("http://", ignoreCase = true)) && seenUrls.add(rawUrl)) {
+                        val title = sObj.optString("title", "").ifBlank {
+                            try { android.net.Uri.parse(rawUrl).host ?: "Web Source" } catch (_: Exception) { "Web Source" }
+                        }
+                        sourcesList.add(AiSourceCitation(title = title, url = rawUrl))
+                    }
+                }
+            }
+            AiFeedbackReply(
+                category = aiObj.optString("category", "GENERAL"),
+                summary = aiObj.optString("summary", ""),
+                helpfulReply = aiObj.optString("helpfulReply", ""),
+                followUpQuestion = aiObj.optString("followUpQuestion", ""),
+                isAiGenerated = aiObj.optBoolean("isAiGenerated", true),
+                aiAssistantBadge = aiObj.optString("aiAssistantBadge", "AI Assistant Response"),
+                isGrounded = aiObj.optBoolean("isGrounded", false) && (sourcesList.isNotEmpty() || queriesList.isNotEmpty()),
+                searchQueries = queriesList,
+                sources = sourcesList
+            )
+        } else null
+        return FeedbackItem(
+            id = o.optString("id"),
+            userId = o.optString("userId"),
+            username = o.optString("username"),
+            displayName = o.optString("displayName", "Creator"),
+            category = o.optString("category", "GENERAL"),
+            title = o.optString("title", ""),
+            message = o.optString("message", ""),
+            status = FeedbackStatus.fromWire(o.optString("status", "submitted")),
+            aiReply = aiReply,
+            ownerReply = o.optString("ownerReply", ""),
+            reviewedBy = o.optString("reviewedBy", ""),
+            createdAtMs = o.optLong("createdAtMs", 0L),
+            updatedAtMs = o.optLong("updatedAtMs", 0L),
+            createdAtText = o.optString("createdAtText", "Just now")
+        )
+    }
+
+    suspend fun submitFeedbackToBackend(category: String, title: String, message: String): Result<FeedbackItem> =
+        withContext(Dispatchers.IO) {
+            val cleanTitle = title.trim()
+            val cleanMsg = message.trim()
+            if (cleanTitle.isEmpty() || cleanMsg.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("Title and message are required."))
+            }
+            val me = _currentUser.value
+            try {
+                val payload = JSONObject().apply {
+                    put("userId", me.id)
+                    put("username", me.displayUsername)
+                    put("displayName", me.name)
+                    put("category", category)
+                    put("title", cleanTitle)
+                    put("message", cleanMsg)
+                    put("appVersion", try { BuildConfig.VERSION_NAME } catch (_: Throwable) { "2.0" })
+                    put("deviceInfo", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (API ${android.os.Build.VERSION.SDK_INT})")
+                }
+                val reqBuilder = Request.Builder()
+                    .url(getProxyEndpoint("/api/feedback/submit"))
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    val json = JSONObject(raw.ifBlank { "{}" })
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(IllegalStateException(json.optString("message", "Unable to submit feedback.")))
+                    }
+                    val ticket = parseFeedbackJson(json.getJSONObject("feedback"))
+                    _feedbackItems.update { listOf(ticket) + it.filter { f -> f.id != ticket.id } }
+                    Result.success(ticket)
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    suspend fun refreshMyFeedbackFromBackend(): Result<List<FeedbackItem>> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val url = getProxyEndpoint("/api/feedback/mine?userId=${android.net.Uri.encode(me.id)}")
+            val reqBuilder = Request.Builder().url(url).get()
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(json.optString("message", "Unable to fetch feedback")))
+                }
+                val arr = json.optJSONArray("feedbackList") ?: org.json.JSONArray()
+                val items = (0 until arr.length()).map { parseFeedbackJson(arr.getJSONObject(it)) }
+                _feedbackItems.value = items
+                Result.success(items)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun refreshOwnerFeedbackFromBackend(): Result<List<FeedbackItem>> = withContext(Dispatchers.IO) {
+        val bearer = ownerAuthToken ?: return@withContext Result.failure(IllegalStateException("Owner authentication required."))
+        try {
+            val req = Request.Builder()
+                .url(getProxyEndpoint("/api/admin/feedback"))
+                .addHeader("Authorization", "Bearer $bearer")
+                .addHeader("X-User-Id", _currentUser.value.id)
+                .get()
+                .build()
+            httpApiClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(json.optString("message", "Owner authorization required.")))
+                }
+                val arr = json.optJSONArray("feedbackList") ?: org.json.JSONArray()
+                val items = (0 until arr.length()).map { parseFeedbackJson(arr.getJSONObject(it)) }
+                _ownerFeedbackItems.value = items
+                Result.success(items)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateOwnerFeedbackStatus(
+        feedbackId: String,
+        status: FeedbackStatus,
+        ownerReply: String
+    ): Result<FeedbackItem> = withContext(Dispatchers.IO) {
+        val bearer = ownerAuthToken ?: return@withContext Result.failure(IllegalStateException("Owner authentication required."))
+        try {
+            val payload = JSONObject().apply {
+                put("status", status.wireValue)
+                put("ownerReply", ownerReply.trim())
+            }
+            val req = Request.Builder()
+                .url(getProxyEndpoint("/api/admin/feedback/$feedbackId/status"))
+                .addHeader("Authorization", "Bearer $bearer")
+                .addHeader("X-User-Id", _currentUser.value.id)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            httpApiClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(json.optString("message", "Failed to update feedback status.")))
+                }
+                val updated = parseFeedbackJson(json.getJSONObject("feedback"))
+                _ownerFeedbackItems.update { list -> list.map { if (it.id == updated.id) updated else it } }
+                _feedbackItems.update { list -> list.map { if (it.id == updated.id) updated else it } }
+                Result.success(updated)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchOwnerAiActivityReview(filterUserId: String = ""): Result<List<AiActivityEntry>> =
+        withContext(Dispatchers.IO) {
+            val bearer = ownerAuthToken ?: return@withContext Result.failure(IllegalStateException("Owner authentication required."))
+            try {
+                val query = if (filterUserId.isNotBlank()) "?userId=${android.net.Uri.encode(filterUserId.trim())}" else ""
+                val req = Request.Builder()
+                    .url(getProxyEndpoint("/api/admin/ai-activity$query"))
+                    .addHeader("Authorization", "Bearer $bearer")
+                    .addHeader("X-User-Id", _currentUser.value.id)
+                    .get()
+                    .build()
+                httpApiClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    val json = JSONObject(raw.ifBlank { "{}" })
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(IllegalStateException(json.optString("message", "Owner authorization required.")))
+                    }
+                    _aiReviewPrivacyBoundary.value = json.optString("privacyBoundaryNotice", _aiReviewPrivacyBoundary.value)
+                    val entriesArr = json.optJSONArray("entries") ?: org.json.JSONArray()
+                    val entries = (0 until entriesArr.length()).map { i ->
+                        val o = entriesArr.getJSONObject(i)
+                        AiActivityEntry(
+                            id = o.optString("id"),
+                            userId = o.optString("userId"),
+                            username = o.optString("username"),
+                            source = o.optString("source", "AI_CHAT"),
+                            promptPreview = o.optString("promptPreview"),
+                            responsePreview = o.optString("responsePreview"),
+                            isGrounded = o.optBoolean("isGrounded", false),
+                            timestampMs = o.optLong("timestampMs", 0L),
+                            timestampText = o.optString("timestampText", "")
+                        )
+                    }
+                    val auditArr = json.optJSONArray("auditLogs") ?: org.json.JSONArray()
+                    val audits = (0 until auditArr.length()).map { i ->
+                        val a = auditArr.getJSONObject(i)
+                        AiReviewAuditEntry(
+                            id = a.optString("id"),
+                            ownerId = a.optString("ownerId"),
+                            action = a.optString("action"),
+                            filterUserId = a.optString("filterUserId", "ALL"),
+                            timestampMs = a.optLong("timestampMs", 0L),
+                            timestampText = a.optString("timestampText", "")
+                        )
+                    }
+                    _aiActivityEntries.value = entries
+                    _aiReviewAuditLogs.value = audits
+                    Result.success(entries)
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    fun logAiActivityToBackend(source: String, promptText: String, responseText: String, isGrounded: Boolean = false) {
+        if (isTestEnvironment()) return
+        val me = _currentUser.value
+        scope.launch(Dispatchers.IO) {
+            try {
+                val payload = JSONObject().apply {
+                    put("userId", me.id)
+                    put("username", me.displayUsername)
+                    put("source", source)
+                    put("promptPreview", promptText.take(280))
+                    put("responsePreview", responseText.take(360))
+                    put("isGrounded", isGrounded)
+                }
+                val reqBuilder = Request.Builder()
+                    .url(getProxyEndpoint("/api/ai/activity"))
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                httpApiClient.newCall(reqBuilder.build()).execute().close()
             } catch (_: Exception) {}
         }
     }

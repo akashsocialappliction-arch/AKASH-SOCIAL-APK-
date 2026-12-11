@@ -63,6 +63,9 @@ fun DiscoverScreen(
             clean.isEmpty() || it.displayUsername.contains(clean, ignoreCase = true) || it.name.contains(clean, ignoreCase = true)
         }
     },
+    discoverWebInsight: DiscoverWebInsight = DiscoverWebInsight(),
+    onRetryWebInsight: () -> Unit = {},
+    onAskAkashAiWithQuery: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var localSearchQuery by remember(searchQuery) { mutableStateOf(searchQuery) }
@@ -222,6 +225,21 @@ fun DiscoverScreen(
                         onClick = { selectedSearchTab = 4 },
                         text = { Text("Categories (${resolvedResults.categories.size})", fontSize = 13.sp) },
                         modifier = Modifier.testTag("search_tab_categories")
+                    )
+                }
+            }
+
+            // Compact Google Search Web Insights Card above social results (All tab)
+            if (selectedSearchTab == 0 && effectiveSearchQuery.length >= 2) {
+                item {
+                    DiscoverWebInsightsCard(
+                        insight = if (discoverWebInsight.query.equals(effectiveSearchQuery, ignoreCase = true)) {
+                            discoverWebInsight
+                        } else {
+                            DiscoverWebInsight(query = effectiveSearchQuery, isLoading = discoverWebInsight.isLoading)
+                        },
+                        onRetry = onRetryWebInsight,
+                        onAskAkashAi = onAskAkashAiWithQuery
                     )
                 }
             }
@@ -750,6 +768,7 @@ fun DiscoverScreen(
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
                                             localSearchQuery = tag
@@ -770,6 +789,43 @@ fun DiscoverScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Explore Live with Google Search",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ReachCyanGlow
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(
+                                listOf(
+                                    "ISRO Space Missions",
+                                    "AI Creator Tools",
+                                    "Tech Trends India",
+                                    "Cricket Updates"
+                                )
+                            ) { liveTopic ->
+                                SuggestionChip(
+                                    onClick = {
+                                        localSearchQuery = liveTopic
+                                        onUpdateSearchQuery(liveTopic)
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Public,
+                                            contentDescription = null,
+                                            tint = ReachCyanGlow,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    label = { Text(liveTopic, fontSize = 11.5.sp) },
+                                    modifier = Modifier.testTag("live_topic_chip_${liveTopic.replace(" ", "_").lowercase()}")
+                                )
                             }
                         }
                     }
@@ -962,9 +1018,9 @@ fun CreatorSearchResultCard(
                         fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    if (creator.vipStarActive) {
+                    if (creator.isPremiumActive() && creator.isBadgeVisible("vip_star")) {
                         Spacer(modifier = Modifier.width(4.dp))
-                        VipStarBadge(size = 13.dp)
+                        VerifiedBadge(size = 13.dp)
                     }
                 }
                 Text(
@@ -1212,9 +1268,9 @@ fun ExplorePostCard(
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (post.author.vipStarActive) {
+                        if (post.author.isPremiumActive() && post.author.isBadgeVisible("vip_star")) {
                             Spacer(modifier = Modifier.width(4.dp))
-                            VipStarBadge(size = 12.dp)
+                            VerifiedBadge(size = 13.dp)
                         }
                     }
                     Text(

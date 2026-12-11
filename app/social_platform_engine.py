@@ -1,0 +1,1472 @@
+#!/usr/bin/env python3
+"""
+AKASH SOCIAL — Modular Backend Platform Engine
+Handles Salted Auth & Sessions, Post Privacy, Group Chats, Premium Trials & Earned Verification,
+Feedback + Gemini AI Feedback Assistant, Notifications, App Version Manifest,
+and Privacy-First Owner AI Review (strictly isolated from DMs & Group Chats).
+"""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+OFFICIAL_OWNER_ID = "user_akash_dev"
+USER_TOKEN_TTL_MS = 30 * 24 * 3600 * 1000  # 30 days
+TRIAL_DURATION_DAYS = 20
+REQUIRED_FANS_FOR_PREMIUM = 100
+REQUIRED_REACH_FOR_PREMIUM = 500
+
+VALID_FEEDBACK_STATUSES = [
+    "submitted",
+    "under_review",
+    "accepted",
+    "planned",
+    "in_development",
+    "released",
+    "not_planned",
+]
+
+ALLOWED_AI_SOURCES = {
+    "AI_CHAT",
+    "AI_FEEDBACK",
+    "AI_LYRICS",
+    "AI_IMAGE",
+    "AI_VIDEO",
+    "DISCOVER_SEARCH",
+    "CREATOR_ASSIST",
+    "STUDIO_BOOST",
+}
+FORBIDDEN_AI_SOURCES = {"DM", "DIRECT_MESSAGE", "GROUP_CHAT", "PRIVATE_CHAT"}
+
+
+class PlatformEngineError(Exception):
+    def __init__(self, message, status=400, code="BAD_REQUEST"):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.code = code
+
+
+class SocialPlatformEngine:
+    def __init__(self, db_dir, ads_engine=None, gemini_fn=None, now_ms_fn=None):
+        self.db_dir = db_dir
+        os.makedirs(self.db_dir, exist_ok=True)
+        self.ads_engine = ads_engine
+        self.gemini_fn = gemini_fn
+        self._now_ms_fn = now_ms_fn or (lambda: int(time.time() * 1000))
+        self._lock = threading.RLock()
+
+        self.users_file = os.path.join(self.db_dir, "users_db.json")
+        self.revoked_tokens_file = os.path.join(self.db_dir, "revoked_tokens_db.json")
+        self.blocks_file = os.path.join(self.db_dir, "blocks_db.json")
+        self.privacy_file = os.path.join(self.db_dir, "privacy_db.json")
+        self.posts_file = os.path.join(self.db_dir, "posts_db.json")
+        self.groups_file = os.path.join(self.db_dir, "groups_db.json")
+        self.group_messages_file = os.path.join(self.db_dir, "group_messages_db.json")
+        self.feedback_file = os.path.join(self.db_dir, "feedback_db.json")
+        self.notifications_file = os.path.join(self.db_dir, "notifications_db.json")
+        self.ai_activity_file = os.path.join(self.db_dir, "ai_activity_db.json")
+        self.ai_audit_file = os.path.join(self.db_dir, "ai_review_audit_db.json")
+        self.app_version_file = os.path.join(self.db_dir, "app_version_db.json")
+        self.fallback_secret_file = os.path.join(self.db_dir, "platform_token_secret.json")
+
+    def now_ms(self):
+        return int(self._now_ms_fn())
+
+    def _load_json(self, path, default):
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                return default
+        return default
+
+    def _save_json(self, path, data):
+        tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp_path, path)
+
+    def _get_token_secret(self):
+        if self.ads_engine is not None:
+            return self.ads_engine._get_or_init_token_secret()
+        cfg = self._load_json(self.fallback_secret_file, {})
+        sec = cfg.get("tokenSecret", "")
+        if not sec:
+            sec = secrets.token_hex(32)
+            cfg["tokenSecret"] = sec
+            self._save_json(self.fallback_secret_file, cfg)
+        return sec
+
+    # ----------------- USER STORE & SANITIZATION -----------------
+
+    def default_seed_users(self):
+        return [
+            {
+                "id": OFFICIAL_OWNER_ID,
+                "username": "akash_dev",
+                "name": "Akash Singh Parihar",
+                "bio": "Owner, Creator & Developer of AKASH SOCIAL",
+                "isOwner": True,
+                "role": "OWNER",
+                "isVip": True,
+                "premiumSource": "LIFETIME",
+                "premiumMemberSinceMs": 0,
+                "premiumPaidExpiresAtMs": 0,
+                "avatarUrl": "",
+                "fansCount": 1200,
+                "friendsCount": 5,
+                "totalReach": 15000,
+                "friendIds": ["user_aarav", "user_priya_sharma", "user_rohit_verma", "user_sneha_music", "user_vikram_fitness"],
+                "closeFriendsIds": ["user_aarav", "user_priya_sharma"],
+            },
+            {
+                "id": "user_aarav",
+                "username": "aarav_creates",
+                "name": "Aarav Sharma",
+                "bio": "Digital artist & UI explorer from Bhopal",
+                "isOwner": False,
+                "role": "USER",
+                "isVip": False,
+                "premiumSource": "NONE",
+                "premiumMemberSinceMs": 0,
+                "avatarUrl": "",
+                "fansCount": 140,
+                "friendsCount": 2,
+                "totalReach": 650,
+                "friendIds": [OFFICIAL_OWNER_ID, "user_priya_sharma"],
+                "closeFriendsIds": [OFFICIAL_OWNER_ID],
+            },
+            {
+                "id": "user_priya_sharma",
+                "username": "priya_art",
+                "name": "Priya Sharma",
+                "bio": "Digital Artist & Visual Storyteller",
+                "isOwner": False,
+                "role": "USER",
+                "isVip": False,
+                "premiumSource": "NONE",
+                "premiumMemberSinceMs": 0,
+                "avatarUrl": "",
+                "fansCount": 95,
+                "friendsCount": 2,
+                "totalReach": 420,
+                "friendIds": [OFFICIAL_OWNER_ID, "user_aarav"],
+                "closeFriendsIds": [],
+            },
+            {
+                "id": "user_rohit_verma",
+                "username": "rohit_v",
+                "name": "Rohit Verma",
+                "bio": "Film Director & Reel Creator",
+                "isOwner": False,
+                "role": "USER",
+                "isVip": False,
+                "premiumSource": "NONE",
+                "premiumMemberSinceMs": 0,
+                "avatarUrl": "",
+                "fansCount": 60,
+                "friendsCount": 1,
+                "totalReach": 300,
+                "friendIds": [OFFICIAL_OWNER_ID],
+                "closeFriendsIds": [],
+            },
+            {
+                "id": "user_sneha_music",
+                "username": "sneha_beats",
+                "name": "Sneha Patel",
+                "bio": "Music Producer & DJ",
+                "isOwner": False,
+                "role": "USER",
+                "isVip": False,
+                "premiumSource": "NONE",
+                "premiumMemberSinceMs": 0,
+                "avatarUrl": "",
+                "fansCount": 115,
+                "friendsCount": 1,
+                "totalReach": 520,
+                "friendIds": [OFFICIAL_OWNER_ID],
+                "closeFriendsIds": [],
+            },
+            {
+                "id": "user_vikram_fitness",
+                "username": "vikram_fit",
+                "name": "Vikram Rathore",
+                "bio": "Fitness Coach & Calisthenics Athlete",
+                "isOwner": False,
+                "role": "USER",
+                "isVip": False,
+                "premiumSource": "NONE",
+                "premiumMemberSinceMs": 0,
+                "avatarUrl": "",
+                "fansCount": 80,
+                "friendsCount": 1,
+                "totalReach": 310,
+                "friendIds": [OFFICIAL_OWNER_ID],
+                "closeFriendsIds": [],
+            },
+        ]
+
+    def get_users_raw(self):
+        with self._lock:
+            if not os.path.exists(self.users_file):
+                seeds = self.default_seed_users()
+                self._save_json(self.users_file, seeds)
+                return seeds
+            users = self._load_json(self.users_file, [])
+            if not isinstance(users, list):
+                users = self.default_seed_users()
+                self._save_json(self.users_file, users)
+            return users
+
+    def sanitize_user(self, user_obj):
+        if not isinstance(user_obj, dict):
+            return user_obj
+        safe = dict(user_obj)
+        for secret_key in ("passwordHash", "passwordSalt", "recoveryCodeHash", "recoveryCodeSalt"):
+            safe.pop(secret_key, None)
+        return safe
+
+    def _hash_secret(self, value, salt_hex):
+        return hashlib.pbkdf2_hmac(
+            "sha256",
+            (value or "").encode("utf-8"),
+            bytes.fromhex(salt_hex),
+            120_000,
+        ).hex()
+
+    def _issue_user_token(self, user_id, role="USER"):
+        now = self.now_ms()
+        exp = now + USER_TOKEN_TTL_MS
+        payload = {
+            "sub": user_id,
+            "role": role,
+            "iat": now,
+            "exp": exp,
+            "jti": secrets.token_hex(12),
+        }
+        payload_b64 = base64.urlsafe_b64encode(
+            json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        ).decode("ascii").rstrip("=")
+        secret = self._get_token_secret()
+        sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
+        return f"{payload_b64}.{sig}", exp
+
+    def _decode_user_token(self, token):
+        if not token or "." not in token:
+            raise PlatformEngineError("Invalid authentication token.", status=401, code="UNAUTHORIZED")
+        try:
+            payload_b64, sig = token.split(".", 1)
+            secret = self._get_token_secret()
+            expected_sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(sig, expected_sig):
+                raise PlatformEngineError("Invalid token signature.", status=401, code="UNAUTHORIZED")
+            padding = "=" * ((4 - len(payload_b64) % 4) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(payload_b64 + padding).decode("utf-8"))
+        except PlatformEngineError:
+            raise
+        except Exception:
+            raise PlatformEngineError("Malformed authentication token.", status=401, code="UNAUTHORIZED")
+
+        if int(payload.get("exp", 0)) < self.now_ms():
+            raise PlatformEngineError("Session expired. Please sign in again.", status=401, code="TOKEN_EXPIRED")
+
+        revoked = set(self._load_json(self.revoked_tokens_file, []))
+        if payload.get("jti") in revoked:
+            raise PlatformEngineError("Session has been logged out.", status=401, code="TOKEN_REVOKED")
+        return payload
+
+    def extract_verified_user_id(self, headers, fallback_user_id="", required=False):
+        auth_header = ""
+        x_user_id = ""
+        for k, v in (headers or {}).items():
+            kl = str(k).lower()
+            if kl == "authorization":
+                auth_header = str(v).strip()
+            elif kl == "x-user-id":
+                x_user_id = str(v).strip()
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+            payload = self._decode_user_token(token)
+            return payload.get("sub", "")
+        if required:
+            raise PlatformEngineError("Authentication required.", status=401, code="UNAUTHORIZED")
+        return (fallback_user_id or x_user_id or "").strip()
+
+    # ----------------- AUTH ENDPOINTS -----------------
+
+    def register_user(self, body):
+        with self._lock:
+            username = str(body.get("username", "")).strip().lstrip("@").lower()
+            name = str(body.get("name", "")).strip() or username
+            password = str(body.get("password", "")).strip()
+            phone = str(body.get("phoneNumber", "")).strip()
+            recovery_code = str(body.get("recoveryCode", "")).strip()
+            requested_id = str(body.get("userId", "")).strip()
+
+            if not username or len(username) < 3:
+                raise PlatformEngineError("Username must be at least 3 characters.", status=400, code="INVALID_USERNAME")
+            if not password or len(password) < 4:
+                raise PlatformEngineError("Password must be at least 4 characters.", status=400, code="INVALID_PASSWORD")
+
+            users = self.get_users_raw()
+            if any(str(u.get("username", "")).lower() == username for u in users):
+                raise PlatformEngineError(f"Username @{username} is already taken.", status=409, code="USERNAME_EXISTS")
+
+            uid = requested_id if (requested_id and not any(u.get("id") == requested_id for u in users)) else f"user_{username}_{int(self.now_ms() % 1000000)}"
+            salt_hex = secrets.token_hex(16)
+            pw_hash = self._hash_secret(password, salt_hex)
+
+            rec_salt = secrets.token_hex(16) if recovery_code else ""
+            rec_hash = self._hash_secret(recovery_code, rec_salt) if recovery_code else ""
+
+            new_user = {
+                "id": uid,
+                "username": username,
+                "name": name,
+                "bio": str(body.get("bio", "")).strip(),
+                "phoneNumber": phone,
+                "isOwner": False,
+                "role": "USER",
+                "isVip": False,
+                "premiumSource": "NONE",
+                "premiumMemberSinceMs": 0,
+                "premiumTrialStartedAtMs": 0,
+                "premiumTrialExpiresAtMs": 0,
+                "premiumTasksEarnedExpiresAtMs": 0,
+                "premiumPaidExpiresAtMs": 0,
+                "isLaunchRewardClaimed": False,
+                "avatarUrl": str(body.get("avatarUrl", "")).strip(),
+                "fansCount": 0,
+                "friendsCount": 0,
+                "totalReach": 0,
+                "friendIds": [],
+                "closeFriendsIds": [],
+                "passwordSalt": salt_hex,
+                "passwordHash": pw_hash,
+                "recoveryCodeSalt": rec_salt,
+                "recoveryCodeHash": rec_hash,
+                "createdAtMs": self.now_ms(),
+            }
+            users.append(new_user)
+            self._save_json(self.users_file, users)
+            token, exp = self._issue_user_token(uid, "USER")
+            return {
+                "status": "ok",
+                "token": token,
+                "expiresAtMs": exp,
+                "user": self.sanitize_user(new_user),
+            }
+
+    def login_user(self, body):
+        with self._lock:
+            identifier = str(body.get("identifier") or body.get("username") or body.get("userId") or "").strip().lstrip("@").lower()
+            password = str(body.get("password", "")).strip()
+            if not identifier or not password:
+                raise PlatformEngineError("Username and password are required.", status=400, code="MISSING_CREDENTIALS")
+
+            users = self.get_users_raw()
+            user_obj = next(
+                (
+                    u for u in users
+                    if str(u.get("id", "")).lower() == identifier
+                    or str(u.get("username", "")).lstrip("@").lower() == identifier
+                    or (u.get("phoneNumber") and str(u.get("phoneNumber", "")).strip() == identifier)
+                ),
+                None,
+            )
+            if not user_obj:
+                raise PlatformEngineError("Account not found.", status=404, code="USER_NOT_FOUND")
+
+            salt_hex = user_obj.get("passwordSalt", "")
+            pw_hash = user_obj.get("passwordHash", "")
+            if not pw_hash or not salt_hex:
+                # Seeded creator account first password activation ONLY if user hasn't set a password yet AND NOT owner
+                raise PlatformEngineError("Password not configured for this account. Use account setup or recovery.", status=401, code="PASSWORD_NOT_SET")
+
+            candidate = self._hash_secret(password, salt_hex)
+            if not hmac.compare_digest(candidate, pw_hash):
+                raise PlatformEngineError("Invalid username or password.", status=401, code="INVALID_CREDENTIALS")
+
+            role = "OWNER" if (user_obj.get("id") == OFFICIAL_OWNER_ID or user_obj.get("isOwner")) else user_obj.get("role", "USER")
+            token, exp = self._issue_user_token(user_obj["id"], role)
+            return {
+                "status": "ok",
+                "token": token,
+                "expiresAtMs": exp,
+                "user": self.sanitize_user(user_obj),
+            }
+
+    def verify_user_session(self, headers):
+        auth_header = ""
+        for k, v in (headers or {}).items():
+            if str(k).lower() == "authorization":
+                auth_header = str(v).strip()
+                break
+        if not auth_header.startswith("Bearer "):
+            raise PlatformEngineError("Authorization Bearer token required.", status=401, code="UNAUTHORIZED")
+        payload = self._decode_user_token(auth_header[7:].strip())
+        uid = payload.get("sub")
+        users = self.get_users_raw()
+        user_obj = next((u for u in users if u.get("id") == uid), None)
+        if not user_obj:
+            raise PlatformEngineError("User account no longer exists.", status=401, code="USER_NOT_FOUND")
+        return {
+            "status": "ok",
+            "userId": uid,
+            "role": payload.get("role", "USER"),
+            "expiresAtMs": payload.get("exp"),
+            "user": self.sanitize_user(user_obj),
+        }
+
+    def recover_account(self, body):
+        with self._lock:
+            identifier = str(body.get("identifier") or body.get("username") or "").strip().lstrip("@").lower()
+            recovery_code = str(body.get("recoveryCode", "")).strip()
+            new_password = str(body.get("newPassword", "")).strip()
+            if not identifier or not recovery_code or len(new_password) < 4:
+                raise PlatformEngineError("Identifier, recovery code, and new password (min 4 chars) are required.", status=400, code="INVALID_REQUEST")
+
+            users = self.get_users_raw()
+            user_obj = next(
+                (
+                    u for u in users
+                    if str(u.get("username", "")).lstrip("@").lower() == identifier
+                    or str(u.get("id", "")).lower() == identifier
+                ),
+                None,
+            )
+            if not user_obj:
+                raise PlatformEngineError("Account not found.", status=404, code="USER_NOT_FOUND")
+
+            rec_salt = user_obj.get("recoveryCodeSalt", "")
+            rec_hash = user_obj.get("recoveryCodeHash", "")
+            if not rec_salt or not rec_hash:
+                raise PlatformEngineError("No recovery code is configured on this account.", status=400, code="NO_RECOVERY_CODE")
+
+            if not hmac.compare_digest(self._hash_secret(recovery_code, rec_salt), rec_hash):
+                raise PlatformEngineError("Invalid recovery code.", status=401, code="INVALID_RECOVERY_CODE")
+
+            new_salt = secrets.token_hex(16)
+            user_obj["passwordSalt"] = new_salt
+            user_obj["passwordHash"] = self._hash_secret(new_password, new_salt)
+            self._save_json(self.users_file, users)
+            role = "OWNER" if (user_obj.get("id") == OFFICIAL_OWNER_ID or user_obj.get("isOwner")) else user_obj.get("role", "USER")
+            token, exp = self._issue_user_token(user_obj["id"], role)
+            return {
+                "status": "ok",
+                "message": "Password reset successfully.",
+                "token": token,
+                "expiresAtMs": exp,
+                "user": self.sanitize_user(user_obj),
+            }
+
+    def logout_token(self, headers):
+        with self._lock:
+            auth_header = ""
+            for k, v in (headers or {}).items():
+                if str(k).lower() == "authorization":
+                    auth_header = str(v).strip()
+                    break
+            if not auth_header.startswith("Bearer "):
+                return {"status": "ok", "message": "Signed out locally."}
+            token = auth_header[7:].strip()
+            try:
+                payload = self._decode_user_token(token)
+            except PlatformEngineError:
+                return {"status": "ok", "message": "Token already invalid or expired."}
+            jti = payload.get("jti")
+            if jti:
+                revoked = self._load_json(self.revoked_tokens_file, [])
+                if jti not in revoked:
+                    revoked.append(jti)
+                    if len(revoked) > 5000:
+                        revoked = revoked[-3000:]
+                    self._save_json(self.revoked_tokens_file, revoked)
+            return {"status": "ok", "message": "Session revoked cleanly."}
+
+    # ----------------- PREMIUM & CLOSE FRIENDS -----------------
+
+    def get_premium_status(self, user_id):
+        users = self.get_users_raw()
+        user_obj = next((u for u in users if u.get("id") == user_id), None)
+        now_ms = self.now_ms()
+        if not user_obj:
+            return {
+                "status": "ok",
+                "userId": user_id,
+                "isOwner": False,
+                "isPremiumActive": False,
+                "membershipType": "NONE",
+                "memberSinceMs": 0,
+                "memberSinceLabel": "",
+                "expiresAtMs": 0,
+                "remainingDays": 0,
+                "isLaunchRewardClaimed": False,
+            }
+
+        is_owner = bool(user_obj.get("isOwner")) or user_id == OFFICIAL_OWNER_ID
+        if is_owner:
+            return {
+                "status": "ok",
+                "userId": user_id,
+                "isOwner": True,
+                "isPremiumActive": True,
+                "membershipType": "LIFETIME",
+                "memberSinceMs": 0,
+                "memberSinceLabel": "Lifetime",
+                "expiresAtMs": 0,
+                "remainingDays": 0,
+                "isLaunchRewardClaimed": True,
+            }
+
+        paid_exp = int(user_obj.get("premiumPaidExpiresAtMs") or 0)
+        trial_exp = int(user_obj.get("premiumTrialExpiresAtMs") or 0)
+        tasks_exp = int(user_obj.get("premiumTasksEarnedExpiresAtMs") or 0)
+        expires_at = max(paid_exp, trial_exp, tasks_exp)
+        is_vip = bool(user_obj.get("isVip", False))
+        is_active = is_vip and expires_at > now_ms
+
+        member_since_ms = int(user_obj.get("premiumMemberSinceMs") or 0)
+        member_since_label = ""
+        if member_since_ms > 0:
+            member_since_label = datetime.fromtimestamp(member_since_ms / 1000.0, tz=IST_TZ).strftime("%d %B %Y")
+
+        remaining_days = max(0, int((expires_at - now_ms + 86399999) // 86400000)) if is_active else 0
+        prem_src = user_obj.get("premiumSource", "NONE") if is_active else "NONE"
+        return {
+            "status": "ok",
+            "userId": user_id,
+            "isOwner": False,
+            "isPremiumActive": is_active,
+            "membershipType": prem_src,
+            "memberSinceMs": member_since_ms,
+            "memberSinceLabel": member_since_label,
+            "expiresAtMs": expires_at if is_active else 0,
+            "remainingDays": remaining_days,
+            "isLaunchRewardClaimed": bool(user_obj.get("isLaunchRewardClaimed", False)),
+        }
+
+    def claim_launch_trial(self, user_id):
+        with self._lock:
+            if not user_id:
+                raise PlatformEngineError("Missing userId.", status=400, code="MISSING_USER_ID")
+            users = self.get_users_raw()
+            user_obj = next((u for u in users if u.get("id") == user_id), None)
+            if not user_obj:
+                raise PlatformEngineError("User account not found.", status=404, code="USER_NOT_FOUND")
+            if user_obj.get("isOwner") or user_id == OFFICIAL_OWNER_ID:
+                return {"status": "ok", "message": "Owner already holds Lifetime Premium.", **self.get_premium_status(user_id)}
+            if user_obj.get("isLaunchRewardClaimed"):
+                raise PlatformEngineError("20-Day Launch Trial has already been claimed on this account.", status=409, code="TRIAL_ALREADY_CLAIMED")
+
+            now_ms = self.now_ms()
+            trial_exp = now_ms + TRIAL_DURATION_DAYS * 86400 * 1000
+            user_obj["isLaunchRewardClaimed"] = True
+            user_obj["isVip"] = True
+            user_obj["premiumSource"] = "TRIAL"
+            user_obj["premiumTrialStartedAtMs"] = now_ms
+            user_obj["premiumTrialExpiresAtMs"] = trial_exp
+            if not user_obj.get("premiumMemberSinceMs"):
+                user_obj["premiumMemberSinceMs"] = now_ms
+            self._save_json(self.users_file, users)
+            return {
+                "status": "ok",
+                "message": "20-Day Launch Premium Trial activated!",
+                **self.get_premium_status(user_id),
+            }
+
+    def claim_earned_premium(self, user_id):
+        with self._lock:
+            if not user_id:
+                raise PlatformEngineError("Missing userId.", status=400, code="MISSING_USER_ID")
+            users = self.get_users_raw()
+            user_obj = next((u for u in users if u.get("id") == user_id), None)
+            if not user_obj:
+                raise PlatformEngineError("User account not found.", status=404, code="USER_NOT_FOUND")
+            if user_obj.get("isOwner") or user_id == OFFICIAL_OWNER_ID:
+                return {"status": "ok", "message": "Owner already holds Lifetime Premium.", **self.get_premium_status(user_id)}
+
+            fans = int(user_obj.get("fansCount") or 0)
+            reach = int(user_obj.get("totalReach") or 0)
+            if fans < REQUIRED_FANS_FOR_PREMIUM or reach < REQUIRED_REACH_FOR_PREMIUM:
+                raise PlatformEngineError(
+                    f"Earn {REQUIRED_FANS_FOR_PREMIUM} Fans and {REQUIRED_REACH_FOR_PREMIUM} Total Reach to unlock 20-Day Earned Premium (current: {fans} Fans, {reach} Reach).",
+                    status=403,
+                    code="ELIGIBILITY_NOT_MET",
+                )
+
+            now_ms = self.now_ms()
+            current_exp = max(
+                now_ms,
+                int(user_obj.get("premiumTasksEarnedExpiresAtMs") or 0),
+                int(user_obj.get("premiumTrialExpiresAtMs") or 0),
+            )
+            new_exp = current_exp + TRIAL_DURATION_DAYS * 86400 * 1000
+            user_obj["isVip"] = True
+            user_obj["premiumSource"] = "TASKS"
+            user_obj["premiumTasksEarnedExpiresAtMs"] = new_exp
+            if not user_obj.get("premiumMemberSinceMs"):
+                user_obj["premiumMemberSinceMs"] = now_ms
+            self._save_json(self.users_file, users)
+            return {
+                "status": "ok",
+                "message": "20-Day Earned Premium activated via 100 Fans & 500 Reach!",
+                **self.get_premium_status(user_id),
+            }
+
+    def update_close_friends(self, user_id, close_friends_ids):
+        with self._lock:
+            if not user_id:
+                raise PlatformEngineError("Missing userId.", status=400, code="MISSING_USER_ID")
+            clean_ids = sorted(set(str(x).strip() for x in (close_friends_ids or []) if str(x).strip() and str(x).strip() != user_id))
+            users = self.get_users_raw()
+            user_obj = next((u for u in users if u.get("id") == user_id), None)
+            if user_obj:
+                user_obj["closeFriendsIds"] = clean_ids
+                self._save_json(self.users_file, users)
+            privacy_db = self._load_json(self.privacy_file, {})
+            u_priv = privacy_db.setdefault(user_id, {})
+            u_priv["closeFriendsIds"] = clean_ids
+            self._save_json(self.privacy_file, privacy_db)
+            return {"status": "ok", "userId": user_id, "closeFriendsIds": clean_ids}
+
+    # ----------------- POST PRIVACY & VISIBILITY -----------------
+
+    def normalize_post_privacy(self, raw_privacy):
+        val = str(raw_privacy or "PUBLIC").strip().upper()
+        if val in ("PUBLIC", "PRIVATE", "CLOSE_FRIENDS"):
+            return val
+        return "PUBLIC"
+
+    def can_viewer_see_post(self, viewer_id, post_obj, users_list=None, blocks_db=None):
+        if not post_obj:
+            return False
+        author_id = post_obj.get("authorId", "")
+        blocks = blocks_db if blocks_db is not None else self._load_json(self.blocks_file, {})
+        if viewer_id and (viewer_id in blocks.get(author_id, []) or author_id in blocks.get(viewer_id, [])):
+            return False
+        if viewer_id and viewer_id == author_id:
+            return True
+
+        privacy = self.normalize_post_privacy(post_obj.get("privacy"))
+        if privacy == "PUBLIC":
+            return True
+
+        if not viewer_id:
+            return False
+
+        users = users_list if users_list is not None else self.get_users_raw()
+        author = next((u for u in users if u.get("id") == author_id), None)
+        viewer = next((u for u in users if u.get("id") == viewer_id), None)
+
+        if privacy == "CLOSE_FRIENDS":
+            cf = (author or {}).get("closeFriendsIds", [])
+            if not cf:
+                privacy_db = self._load_json(self.privacy_file, {})
+                cf = privacy_db.get(author_id, {}).get("closeFriendsIds", [])
+            return viewer_id in cf
+
+        if privacy == "PRIVATE":
+            author_friends = set((author or {}).get("friendIds", []))
+            viewer_friends = set((viewer or {}).get("friendIds", []))
+            return (viewer_id in author_friends) or (author_id in viewer_friends)
+
+        return False
+
+    def create_or_update_post(self, body):
+        with self._lock:
+            post_id = body.get("id") or f"post_{self.now_ms()}"
+            post_obj = {
+                "id": post_id,
+                "authorId": body.get("authorId", ""),
+                "authorName": body.get("authorName", ""),
+                "authorUsername": str(body.get("authorUsername", "")).lstrip("@"),
+                "type": body.get("type", "PHOTO"),
+                "caption": body.get("caption", ""),
+                "hashtags": body.get("hashtags", []),
+                "mentions": body.get("mentions", []),
+                "mediaUri": body.get("mediaUri"),
+                "thumbnailUri": body.get("thumbnailUri"),
+                "videoDurationSeconds": int(body.get("videoDurationSeconds", 0) or 0),
+                "videoCropAspect": body.get("videoCropAspect"),
+                "trimStartMs": int(body.get("trimStartMs", 0) or 0),
+                "trimEndMs": int(body.get("trimEndMs", 0) or 0),
+                "audioTrack": body.get("audioTrack"),
+                "privacy": self.normalize_post_privacy(body.get("privacy")),
+                "timestampMs": int(body.get("timestampMs") or self.now_ms()),
+            }
+            posts = self._load_json(self.posts_file, [])
+            posts = [p for p in posts if p.get("id") != post_id]
+            posts.insert(0, post_obj)
+            self._save_json(self.posts_file, posts)
+            return {"status": "ok", "post": post_obj}
+
+    def list_posts_for_viewer(self, viewer_id):
+        posts = self._load_json(self.posts_file, [])
+        users = self.get_users_raw()
+        blocks_db = self._load_json(self.blocks_file, {})
+        visible = [p for p in posts if self.can_viewer_see_post(viewer_id, p, users, blocks_db)]
+        return {"status": "ok", "posts": visible}
+
+    def get_post_for_viewer(self, post_id, viewer_id):
+        posts = self._load_json(self.posts_file, [])
+        post_obj = next((p for p in posts if p.get("id") == post_id), None)
+        if not post_obj:
+            raise PlatformEngineError("Post not found.", status=404, code="NOT_FOUND")
+        if not self.can_viewer_see_post(viewer_id, post_obj):
+            raise PlatformEngineError("You do not have permission to view this private post.", status=403, code="FORBIDDEN")
+        return {"status": "ok", "post": post_obj}
+
+    # ----------------- GROUP CHATS & SHARED POSTS -----------------
+
+    def create_group(self, body, caller_id):
+        with self._lock:
+            creator_id = (caller_id or body.get("creatorId") or "").strip()
+            name = str(body.get("name", "")).strip()
+            if not creator_id or not name:
+                raise PlatformEngineError("Group name and creatorId are required.", status=400, code="INVALID_GROUP")
+            raw_members = list(body.get("memberIds") or [])
+            if creator_id not in raw_members:
+                raw_members.insert(0, creator_id)
+            member_ids = []
+            for m in raw_members:
+                ms = str(m).strip()
+                if ms and ms not in member_ids:
+                    member_ids.append(ms)
+
+            now_ms = self.now_ms()
+            group_id = str(body.get("id") or f"grp_{now_ms}_{secrets.token_hex(4)}")
+            group = {
+                "id": group_id,
+                "name": name[:80],
+                "avatarUrl": str(body.get("avatarUrl") or "").strip(),
+                "creatorId": creator_id,
+                "adminIds": [creator_id],
+                "memberIds": member_ids,
+                "lastMessage": "Group created",
+                "lastMessageTimestampMs": now_ms,
+                "createdAtMs": now_ms,
+                "unreadCounts": {m: 0 for m in member_ids},
+            }
+            groups = self._load_json(self.groups_file, [])
+            groups = [g for g in groups if g.get("id") != group_id]
+            groups.insert(0, group)
+            self._save_json(self.groups_file, groups)
+            return {"status": "ok", "group": group}
+
+    def list_groups(self, user_id):
+        if not user_id:
+            return {"status": "ok", "groups": []}
+        groups = self._load_json(self.groups_file, [])
+        mine = [g for g in groups if user_id in g.get("memberIds", [])]
+        mine.sort(key=lambda g: g.get("lastMessageTimestampMs", 0), reverse=True)
+        return {"status": "ok", "groups": mine}
+
+    def _require_group_and_member(self, group_id, caller_id, require_admin=False):
+        groups = self._load_json(self.groups_file, [])
+        grp = next((g for g in groups if g.get("id") == group_id), None)
+        if not grp:
+            raise PlatformEngineError("Group not found.", status=404, code="GROUP_NOT_FOUND")
+        if not caller_id or caller_id not in grp.get("memberIds", []):
+            raise PlatformEngineError("You are not a member of this group.", status=403, code="FORBIDDEN")
+        if require_admin:
+            admins = set(grp.get("adminIds") or [grp.get("creatorId")])
+            if caller_id not in admins:
+                raise PlatformEngineError("Only group admins can perform this action.", status=403, code="ADMIN_REQUIRED")
+        return groups, grp
+
+    def update_group(self, group_id, body, caller_id):
+        with self._lock:
+            groups, grp = self._require_group_and_member(group_id, caller_id, require_admin=False)
+            if "name" in body and str(body.get("name", "")).strip():
+                grp["name"] = str(body.get("name")).strip()[:80]
+            if "avatarUrl" in body:
+                grp["avatarUrl"] = str(body.get("avatarUrl") or "").strip()
+            self._save_json(self.groups_file, groups)
+            return {"status": "ok", "group": grp}
+
+    def add_group_member(self, group_id, caller_id, target_user_id):
+        with self._lock:
+            groups, grp = self._require_group_and_member(group_id, caller_id, require_admin=True)
+            tid = str(target_user_id or "").strip()
+            if not tid:
+                raise PlatformEngineError("Missing targetUserId.", status=400, code="INVALID_MEMBER")
+            members = grp.setdefault("memberIds", [])
+            if tid not in members:
+                members.append(tid)
+                grp.setdefault("unreadCounts", {})[tid] = 0
+                self._save_json(self.groups_file, groups)
+            return {"status": "ok", "group": grp}
+
+    def remove_group_member(self, group_id, caller_id, target_user_id):
+        with self._lock:
+            groups, grp = self._require_group_and_member(group_id, caller_id, require_admin=True)
+            tid = str(target_user_id or "").strip()
+            if tid == grp.get("creatorId") and caller_id != tid:
+                raise PlatformEngineError("Cannot remove group creator.", status=403, code="FORBIDDEN")
+            grp["memberIds"] = [m for m in grp.get("memberIds", []) if m != tid]
+            grp["adminIds"] = [a for a in grp.get("adminIds", []) if a != tid]
+            self._save_json(self.groups_file, groups)
+            return {"status": "ok", "group": grp}
+
+    def leave_group(self, group_id, caller_id):
+        with self._lock:
+            groups, grp = self._require_group_and_member(group_id, caller_id, require_admin=False)
+            grp["memberIds"] = [m for m in grp.get("memberIds", []) if m != caller_id]
+            grp["adminIds"] = [a for a in grp.get("adminIds", []) if a != caller_id]
+            if not grp["adminIds"] and grp["memberIds"]:
+                grp["adminIds"] = [grp["memberIds"][0]]
+            self._save_json(self.groups_file, groups)
+            return {"status": "ok", "group": grp}
+
+    def send_group_message(self, body, caller_id):
+        with self._lock:
+            group_id = str(body.get("groupId", "")).strip()
+            sender_id = (caller_id or body.get("senderId") or "").strip()
+            groups, grp = self._require_group_and_member(group_id, sender_id, require_admin=False)
+
+            text = str(body.get("text", "")).strip()
+            media_url = body.get("mediaUrl")
+            media_type = body.get("mediaType")
+            shared_post_id = body.get("sharedPostId")
+            if not text and not media_url and not shared_post_id:
+                raise PlatformEngineError("Group message content cannot be empty.", status=400, code="EMPTY_MESSAGE")
+
+            if shared_post_id:
+                posts = self._load_json(self.posts_file, [])
+                post_obj = next((p for p in posts if p.get("id") == shared_post_id), None)
+                if post_obj and not self.can_viewer_see_post(sender_id, post_obj):
+                    raise PlatformEngineError("Cannot share a post you cannot access.", status=403, code="FORBIDDEN")
+
+            now_ms = self.now_ms()
+            now_ist = datetime.fromtimestamp(now_ms / 1000.0, tz=IST_TZ)
+            msg_id = str(body.get("id") or f"gmsg_{now_ms}_{secrets.token_hex(4)}")
+            users = self.get_users_raw()
+            sender_obj = next((u for u in users if u.get("id") == sender_id), None)
+            sender_name = str(body.get("senderName") or (sender_obj or {}).get("name") or "Member")
+
+            msg_record = {
+                "id": msg_id,
+                "groupId": group_id,
+                "senderId": sender_id,
+                "senderName": sender_name,
+                "text": text,
+                "mediaUrl": media_url,
+                "mediaType": media_type,
+                "sharedPostId": shared_post_id,
+                "timestampText": now_ist.strftime("%I:%M %p"),
+                "timestampMs": now_ms,
+                "status": "DELIVERED",
+                "readBy": [sender_id],
+            }
+            all_msgs = self._load_json(self.group_messages_file, [])
+            if not any(m.get("id") == msg_id for m in all_msgs):
+                all_msgs.append(msg_record)
+            self._save_json(self.group_messages_file, all_msgs)
+
+            preview = text or ("Shared a post" if shared_post_id else ("Shared a video" if media_type == "VIDEO" else "Shared a photo"))
+            grp["lastMessage"] = f"{sender_name}: {preview}"
+            grp["lastMessageTimestampMs"] = now_ms
+            unreads = grp.setdefault("unreadCounts", {})
+            for m in grp.get("memberIds", []):
+                if m == sender_id:
+                    unreads[m] = 0
+                else:
+                    unreads[m] = int(unreads.get(m, 0)) + 1
+            self._save_json(self.groups_file, groups)
+            return {"status": "ok", "message": msg_record, "group": grp, "recipientMemberIds": [m for m in grp.get("memberIds", []) if m != sender_id]}
+
+    def list_group_messages(self, group_id, caller_id):
+        _, _ = self._require_group_and_member(group_id, caller_id, require_admin=False)
+        all_msgs = self._load_json(self.group_messages_file, [])
+        thread = [m for m in all_msgs if m.get("groupId") == group_id]
+        thread.sort(key=lambda m: m.get("timestampMs", 0))
+        return {"status": "ok", "messages": thread}
+
+    def mark_group_read(self, group_id, caller_id):
+        with self._lock:
+            groups, grp = self._require_group_and_member(group_id, caller_id, require_admin=False)
+            grp.setdefault("unreadCounts", {})[caller_id] = 0
+            self._save_json(self.groups_file, groups)
+            all_msgs = self._load_json(self.group_messages_file, [])
+            changed = False
+            for m in all_msgs:
+                if m.get("groupId") == group_id:
+                    rb = m.setdefault("readBy", [])
+                    if caller_id not in rb:
+                        rb.append(caller_id)
+                        changed = True
+            if changed:
+                self._save_json(self.group_messages_file, all_msgs)
+            return {"status": "ok", "groupId": group_id}
+
+    # ----------------- NOTIFICATIONS -----------------
+
+    def push_notification(self, recipient_user_id, title, description, notif_type="SYSTEM", target_id=""):
+        with self._lock:
+            if not recipient_user_id:
+                return None
+            now_ms = self.now_ms()
+            now_ist = datetime.fromtimestamp(now_ms / 1000.0, tz=IST_TZ)
+            item = {
+                "id": f"notif_{now_ms}_{secrets.token_hex(4)}",
+                "recipientUserId": recipient_user_id,
+                "title": title,
+                "description": description,
+                "type": notif_type,
+                "targetId": target_id,
+                "timestampMs": now_ms,
+                "timestampText": now_ist.strftime("%d %b %Y, %I:%M %p IST"),
+                "isRead": False,
+            }
+            notifs = self._load_json(self.notifications_file, [])
+            notifs.insert(0, item)
+            if len(notifs) > 3000:
+                notifs = notifs[:3000]
+            self._save_json(self.notifications_file, notifs)
+            return item
+
+    def list_notifications(self, user_id):
+        notifs = self._load_json(self.notifications_file, [])
+        mine = [n for n in notifs if n.get("recipientUserId") == user_id]
+        return {"status": "ok", "notifications": mine}
+
+    def mark_notifications_read(self, user_id, notification_ids=None):
+        with self._lock:
+            notifs = self._load_json(self.notifications_file, [])
+            target_set = set(notification_ids or [])
+            changed = False
+            for n in notifs:
+                if n.get("recipientUserId") == user_id:
+                    if not target_set or n.get("id") in target_set:
+                        if not n.get("isRead"):
+                            n["isRead"] = True
+                            changed = True
+            if changed:
+                self._save_json(self.notifications_file, notifs)
+            return {"status": "ok"}
+
+    # ----------------- GOOGLE SEARCH GROUNDING HELPERS -----------------
+
+    @staticmethod
+    def extract_grounding_metadata(candidate):
+        """
+        Extracts deduplicated, sanitized HTTP/HTTPS citations and web search queries
+        from Gemini groundingMetadata. Marks is_grounded=True ONLY when genuine
+        webSearchQueries or valid HTTP/HTTPS groundingChunks exist.
+        """
+        if not isinstance(candidate, dict):
+            return [], [], False
+        grounding = candidate.get("groundingMetadata") or {}
+        if not isinstance(grounding, dict):
+            return [], [], False
+
+        queries = []
+        seen_q = set()
+        for q in grounding.get("webSearchQueries") or []:
+            qs = str(q or "").strip()
+            if qs and qs.lower() not in seen_q:
+                seen_q.add(qs.lower())
+                queries.append(qs)
+            if len(queries) >= 6:
+                break
+
+        sources = []
+        seen_urls = set()
+        for chunk in grounding.get("groundingChunks") or []:
+            if not isinstance(chunk, dict):
+                continue
+            web = chunk.get("web") or {}
+            if not isinstance(web, dict):
+                continue
+            raw_url = str(web.get("uri") or "").strip()
+            lower_url = raw_url.lower()
+            if not (lower_url.startswith("https://") or lower_url.startswith("http://")):
+                continue
+            norm_key = raw_url.rstrip("/").lower()
+            if norm_key in seen_urls:
+                continue
+            seen_urls.add(norm_key)
+            raw_title = str(web.get("title") or "").strip()
+            if not raw_title:
+                try:
+                    from urllib.parse import urlparse
+                    raw_title = (urlparse(raw_url).netloc or "").removeprefix("www.")
+                except Exception:
+                    raw_title = ""
+            title = raw_title or "Web Source"
+            sources.append({"title": title[:120], "url": raw_url})
+            if len(sources) >= 8:
+                break
+
+        is_grounded = bool(sources or queries)
+        return sources, queries, is_grounded
+
+    def _call_gemini_with_search(self, payload, timeout=12):
+        """
+        Executes Gemini with Google Search grounding enabled, then falls back cleanly
+        to non-grounded generation if the search tool call returns empty/rate-limited.
+        Returns (candidate_dict_or_none, text, sources, queries, is_grounded).
+        """
+        if not self.gemini_fn:
+            return None, "", [], [], False
+
+        g_payload = dict(payload)
+        g_payload["tools"] = [{"googleSearch": {}}]
+        res_data, _ = self.gemini_fn(g_payload, timeout=timeout)
+        if not res_data or not res_data.get("candidates"):
+            res_data, _ = self.gemini_fn(payload, timeout=timeout)
+
+        if not res_data or not res_data.get("candidates"):
+            return None, "", [], [], False
+
+        cand = res_data["candidates"][0]
+        parts = cand.get("content", {}).get("parts", [])
+        text = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+        sources, queries, is_grounded = self.extract_grounding_metadata(cand)
+        return cand, text, sources, queries, is_grounded
+
+    def discover_web_summary(self, query, caller_id="", username=""):
+        clean_q = str(query or "").strip()
+        if len(clean_q) < 2:
+            raise PlatformEngineError("Search query must be at least 2 characters.", status=400, code="INVALID_QUERY")
+        if not self.gemini_fn:
+            return {
+                "status": "unavailable",
+                "query": clean_q,
+                "summary": "",
+                "isGrounded": False,
+                "searchQueries": [],
+                "sources": [],
+                "message": "Live web search is not configured on the server.",
+            }
+
+        sys_inst = (
+            "You are AKASH SOCIAL Discover Search Assistant. Provide an accurate, concise "
+            "2 to 3 sentence factual web summary for the user's search query using Google Search. "
+            "Focus on up-to-date context, facts, or creator/trend background. Use plain readable prose "
+            "without markdown headers or excessive bullet lists."
+        )
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": f"Summarize current, verified web info for: {clean_q}"}]}],
+            "systemInstruction": {"parts": [{"text": sys_inst}]},
+            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 400},
+        }
+        cand, text, sources, queries, is_grounded = self._call_gemini_with_search(payload, timeout=14)
+        if not cand or not text:
+            return {
+                "status": "unavailable",
+                "query": clean_q,
+                "summary": "",
+                "isGrounded": False,
+                "searchQueries": [],
+                "sources": [],
+                "message": "Web insights temporarily unavailable. Showing in-app social results.",
+            }
+
+        if caller_id:
+            try:
+                self.log_ai_activity(
+                    user_id=caller_id,
+                    username=username,
+                    source="DISCOVER_SEARCH",
+                    prompt_text=clean_q,
+                    response_text=text,
+                    is_grounded=is_grounded,
+                )
+            except Exception:
+                pass
+
+        return {
+            "status": "ok",
+            "query": clean_q,
+            "summary": text[:900],
+            "isGrounded": is_grounded,
+            "searchQueries": queries,
+            "sources": sources,
+        }
+
+    def creator_search_assist(self, mode, topic, draft_caption="", post_type="POST", caller_id="", username=""):
+        clean_mode = str(mode or "HASHTAGS").strip().upper()
+        if clean_mode not in {"HASHTAGS", "CAPTION_FACT_CHECK", "REEL_SCRIPT", "STUDIO_BOOST"}:
+            clean_mode = "HASHTAGS"
+        clean_topic = str(topic or draft_caption or "").strip()
+        if not clean_topic:
+            raise PlatformEngineError("Please enter a topic or draft caption first.", status=400, code="EMPTY_TOPIC")
+        if not self.gemini_fn:
+            return {
+                "status": "unavailable",
+                "mode": clean_mode,
+                "suggestedText": "",
+                "hashtags": [],
+                "isGrounded": False,
+                "searchQueries": [],
+                "sources": [],
+                "message": "Live Google Search creator assist is not configured on the server.",
+            }
+
+        if clean_mode == "HASHTAGS":
+            instruction = (
+                "You are AKASH SOCIAL Creator Growth Assistant. Using Google Search for current trends on this topic, "
+                "suggest 6-8 relevant hashtags and a crisp 1-2 line engaging social caption tailored for an Indian creator audience. "
+                "Output clean JSON with keys: suggestedText (string caption), hashtags (array of #strings)."
+            )
+        elif clean_mode == "CAPTION_FACT_CHECK":
+            instruction = (
+                "You are AKASH SOCIAL Fact-Check & Caption Polisher. Verify any real-world facts, dates, names, or stats in the draft "
+                "via Google Search, then return an accurate, punchy rewritten caption and up to 5 fitting hashtags. "
+                "Output clean JSON with keys: suggestedText (string caption), hashtags (array of #strings)."
+            )
+        elif clean_mode == "STUDIO_BOOST":
+            instruction = (
+                "You are AKASH AI Studio Creative Research Assistant. Use Google Search to enrich this creative prompt with authentic "
+                "visual, cultural, architectural, or musical details without fabricating facts. "
+                "Output clean JSON with keys: suggestedText (enriched prompt string under 80 words), hashtags (array of up to 4 style keywords)."
+            )
+        else:
+            instruction = (
+                "You are AKASH SOCIAL Reel Script Assistant. Research the topic with Google Search for fresh hooks and accurate facts, "
+                "then write a snappy 3-beat vertical Reel script (Hook -> Value -> CTA) under 100 words plus 5 hashtags. "
+                "Output clean JSON with keys: suggestedText (script string), hashtags (array of #strings)."
+            )
+
+        user_prompt = f"Format: {post_type}\nTopic/Prompt: {clean_topic}\nExisting draft: {draft_caption}"
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "systemInstruction": {"parts": [{"text": instruction}]},
+            "generationConfig": {"temperature": 0.5, "maxOutputTokens": 650},
+        }
+        cand, raw_text, sources, queries, is_grounded = self._call_gemini_with_search(payload, timeout=15)
+        if not cand or not raw_text:
+            return {
+                "status": "unavailable",
+                "mode": clean_mode,
+                "suggestedText": "",
+                "hashtags": [],
+                "isGrounded": False,
+                "searchQueries": [],
+                "sources": [],
+                "message": "Creator Search Assist is temporarily unavailable.",
+            }
+
+        suggested_text = raw_text
+        hashtags = []
+        cleaned = raw_text
+        if cleaned.startswith("```"):
+            cleaned = cleaned.strip("`").strip()
+            if cleaned.lower().startswith("json"):
+                cleaned = cleaned[4:].strip()
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                suggested_text = str(parsed.get("suggestedText") or raw_text).strip()
+                raw_tags = parsed.get("hashtags") or []
+                if isinstance(raw_tags, list):
+                    for t in raw_tags:
+                        ts = str(t or "").strip()
+                        if ts:
+                            if clean_mode != "STUDIO_BOOST" and not ts.startswith("#"):
+                                ts = "#" + ts.lstrip("#").replace(" ", "")
+                            if ts not in hashtags:
+                                hashtags.append(ts)
+        except Exception:
+            pass
+
+        if caller_id:
+            try:
+                self.log_ai_activity(
+                    user_id=caller_id,
+                    username=username,
+                    source="STUDIO_BOOST" if clean_mode == "STUDIO_BOOST" else "CREATOR_ASSIST",
+                    prompt_text=f"[{clean_mode}] {clean_topic}",
+                    response_text=suggested_text,
+                    is_grounded=is_grounded,
+                )
+            except Exception:
+                pass
+
+        return {
+            "status": "ok",
+            "mode": clean_mode,
+            "suggestedText": suggested_text[:1000],
+            "hashtags": hashtags[:10],
+            "isGrounded": is_grounded,
+            "searchQueries": queries,
+            "sources": sources,
+        }
+
+    # ----------------- FEEDBACK + AI FEEDBACK ASSISTANT -----------------
+
+    def _generate_ai_feedback_response(self, category, title, message):
+        fallback = {
+            "category": category or "GENERAL",
+            "summary": f"Received feedback regarding '{title[:80]}'.",
+            "helpfulReply": (
+                "Thank you for sharing this feedback with AKASH SOCIAL. "
+                "Your report has been logged for review by our team. "
+                "Note: this is an automated AI triage reply and does not confirm a timeline or roadmap commitment."
+            ),
+            "followUpQuestion": "Could you share which screen or steps led to this so our review team can inspect it faster?",
+            "isAiGenerated": True,
+            "aiAssistantBadge": "AI Assistant Response",
+            "isGrounded": False,
+            "searchQueries": [],
+            "sources": [],
+        }
+        if not self.gemini_fn:
+            return fallback
+
+        sys_inst = (
+            "You are the AKASH SOCIAL AI Feedback Assistant. "
+            "Your job is ONLY to summarize the user's feedback, classify it cleanly into one of "
+            "[BUG, FEATURE, ACCOUNT, PRIVACY, PERFORMANCE, GENERAL], provide a concise helpful acknowledgement "
+            "(using Google Search when verified Android/device troubleshooting steps are relevant), "
+            "and optionally ask 1 short clarifying question. "
+            "CRITICAL RULES: NEVER promise feature delivery, ETAs, roadmap commitments, or that a request has been approved by the Owner. "
+            "Respond strictly as compact JSON with keys: category, summary, helpfulReply, followUpQuestion."
+        )
+        prompt_text = f"Category hint: {category}\nTitle: {title}\nDetails: {message}"
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
+            "systemInstruction": {"parts": [{"text": sys_inst}]},
+            "generationConfig": {"temperature": 0.4, "maxOutputTokens": 500},
+        }
+        try:
+            cand, raw_text, sources, queries, is_grounded = self._call_gemini_with_search(payload, timeout=12)
+            if cand and raw_text:
+                cleaned = raw_text
+                if cleaned.startswith("```"):
+                    cleaned = cleaned.strip("`")
+                    if cleaned.startswith("json"):
+                        cleaned = cleaned[4:].strip()
+                parsed = json.loads(cleaned)
+                return {
+                    "category": str(parsed.get("category") or category or "GENERAL").upper()[:32],
+                    "summary": str(parsed.get("summary") or fallback["summary"])[:320],
+                    "helpfulReply": str(parsed.get("helpfulReply") or fallback["helpfulReply"])[:600],
+                    "followUpQuestion": str(parsed.get("followUpQuestion") or "")[:240],
+                    "isAiGenerated": True,
+                    "aiAssistantBadge": "AI Assistant Response",
+                    "isGrounded": is_grounded,
+                    "searchQueries": queries,
+                    "sources": sources,
+                }
+        except Exception:
+            pass
+        return fallback
+
+    def submit_feedback(self, body, caller_id):
+        uid = (caller_id or body.get("userId") or "").strip()
+        if not uid:
+            raise PlatformEngineError("Missing userId.", status=400, code="MISSING_USER_ID")
+        title = str(body.get("title", "")).strip()
+        message = str(body.get("message", "")).strip()
+        category = str(body.get("category", "GENERAL")).strip().upper()
+        if not title or not message:
+            raise PlatformEngineError("Feedback title and message are required.", status=400, code="INVALID_FEEDBACK")
+
+        ai_reply = self._generate_ai_feedback_response(category, title, message)
+        with self._lock:
+            now_ms = self.now_ms()
+            now_ist = datetime.fromtimestamp(now_ms / 1000.0, tz=IST_TZ)
+            users = self.get_users_raw()
+            u_obj = next((u for u in users if u.get("id") == uid), None)
+            ticket = {
+                "id": f"fb_{now_ms}_{secrets.token_hex(4)}",
+                "userId": uid,
+                "username": str(body.get("username") or (u_obj or {}).get("username") or uid).lstrip("@"),
+                "displayName": str(body.get("displayName") or (u_obj or {}).get("name") or "Creator"),
+                "category": ai_reply.get("category", category),
+                "title": title[:160],
+                "message": message[:2000],
+                "appVersion": str(body.get("appVersion", "2.0")),
+                "deviceInfo": str(body.get("deviceInfo", "Android"))[:120],
+                "status": "submitted",
+                "aiReply": ai_reply,
+                "ownerReply": "",
+                "reviewedBy": "",
+                "createdAtMs": now_ms,
+                "updatedAtMs": now_ms,
+                "createdAtText": now_ist.strftime("%d %b %Y, %I:%M %p IST"),
+            }
+            tickets = self._load_json(self.feedback_file, [])
+            tickets.insert(0, ticket)
+            self._save_json(self.feedback_file, tickets)
+
+        try:
+            self.log_ai_activity(
+                user_id=uid,
+                username=ticket["username"],
+                source="AI_FEEDBACK",
+                prompt_text=f"[{title}] {message}",
+                response_text=ai_reply.get("helpfulReply", ""),
+                is_grounded=bool(ai_reply.get("isGrounded", False)),
+            )
+        except PlatformEngineError:
+            pass
+        return {"status": "ok", "feedback": ticket}
+
+    def list_my_feedback(self, user_id):
+        tickets = self._load_json(self.feedback_file, [])
+        mine = [t for t in tickets if t.get("userId") == user_id]
+        mine.sort(key=lambda t: t.get("createdAtMs", 0), reverse=True)
+        return {"status": "ok", "feedbackList": mine}
+
+    def list_all_feedback(self):
+        tickets = self._load_json(self.feedback_file, [])
+        tickets.sort(key=lambda t: t.get("updatedAtMs", t.get("createdAtMs", 0)), reverse=True)
+        return {"status": "ok", "feedbackList": tickets}
+
+    def update_feedback(self, feedback_id, body, owner_id):
+        with self._lock:
+            tickets = self._load_json(self.feedback_file, [])
+            ticket = next((t for t in tickets if t.get("id") == feedback_id), None)
+            if not ticket:
+                raise PlatformEngineError("Feedback ticket not found.", status=404, code="NOT_FOUND")
+            new_status = str(body.get("status", ticket.get("status", "submitted"))).strip().lower()
+            if new_status not in VALID_FEEDBACK_STATUSES:
+                raise PlatformEngineError(
+                    f"Invalid status '{new_status}'. Allowed: {', '.join(VALID_FEEDBACK_STATUSES)}",
+                    status=400,
+                    code="INVALID_STATUS",
+                )
+            owner_reply = str(body.get("ownerReply", ticket.get("ownerReply", ""))).strip()
+            ticket["status"] = new_status
+            ticket["ownerReply"] = owner_reply[:1500]
+            ticket["reviewedBy"] = owner_id
+            ticket["updatedAtMs"] = self.now_ms()
+            self._save_json(self.feedback_file, tickets)
+
+        status_label = new_status.replace("_", " ").title()
+        notif_desc = f"Your feedback \"{ticket.get('title', '')}\" was updated to {status_label}."
+        if owner_reply:
+            notif_desc += f" Owner reply: {owner_reply[:140]}"
+        notif = self.push_notification(
+            recipient_user_id=ticket.get("userId", ""),
+            title="Feedback Status Updated",
+            description=notif_desc,
+            notif_type="FEEDBACK_UPDATE",
+            target_id=feedback_id,
+        )
+        return {"status": "ok", "feedback": ticket, "notification": notif}
+
+    # ----------------- PRIVACY-FIRST OWNER AI REVIEW -----------------
+
+    def log_ai_activity(self, user_id, username="", source="AI_CHAT", prompt_text="", response_text="", is_grounded=False):
+        clean_src = str(source or "AI_CHAT").strip().upper()
+        if clean_src in FORBIDDEN_AI_SOURCES:
+            raise PlatformEngineError(
+                "Privacy boundary violation: Direct Messages and Group Chats are strictly isolated from AI Review.",
+                status=403,
+                code="ISOLATION_POLICY_VIOLATION",
+            )
+        if clean_src not in ALLOWED_AI_SOURCES:
+            clean_src = "AI_CHAT"
+
+        with self._lock:
+            now_ms = self.now_ms()
+            now_ist = datetime.fromtimestamp(now_ms / 1000.0, tz=IST_TZ)
+            entry = {
+                "id": f"aia_{now_ms}_{secrets.token_hex(4)}",
+                "userId": str(user_id or "anonymous"),
+                "username": str(username or "").lstrip("@"),
+                "source": clean_src,
+                "promptPreview": str(prompt_text or "").strip()[:280],
+                "responsePreview": str(response_text or "").strip()[:360],
+                "isGrounded": bool(is_grounded),
+                "timestampMs": now_ms,
+                "timestampText": now_ist.strftime("%d %b %Y, %I:%M %p IST"),
+            }
+            entries = self._load_json(self.ai_activity_file, [])
+            entries.insert(0, entry)
+            if len(entries) > 2000:
+                entries = entries[:2000]
+            self._save_json(self.ai_activity_file, entries)
+            return {"status": "ok", "entry": entry}
+
+    def list_ai_activity_for_owner(self, owner_id, filter_user_id=""):
+        with self._lock:
+            now_ms = self.now_ms()
+            now_ist = datetime.fromtimestamp(now_ms / 1000.0, tz=IST_TZ)
+            audit_logs = self._load_json(self.ai_audit_file, [])
+            audit_logs.insert(0, {
+                "id": f"audit_{now_ms}_{secrets.token_hex(3)}",
+                "ownerId": owner_id,
+                "action": "VIEW_AI_ACTIVITY",
+                "filterUserId": filter_user_id or "ALL",
+                "timestampMs": now_ms,
+                "timestampText": now_ist.strftime("%d %b %Y, %I:%M %p IST"),
+            })
+            if len(audit_logs) > 500:
+                audit_logs = audit_logs[:500]
+            self._save_json(self.ai_audit_file, audit_logs)
+
+            entries = self._load_json(self.ai_activity_file, [])
+            entries = [e for e in entries if e.get("source") in ALLOWED_AI_SOURCES]
+            if filter_user_id:
+                fid = filter_user_id.strip().lower().lstrip("@")
+                entries = [
+                    e for e in entries
+                    if e.get("userId", "").lower() == fid or e.get("username", "").lower() == fid
+                ]
+            return {
+                "status": "ok",
+                "privacyBoundaryNotice": (
+                    "Strict Privacy Isolation Active: Owner AI Review logs ONLY AI Studio, AI Chat, and "
+                    "AI Feedback Assistant interactions for safety/quality review. Private Direct Messages (DMs) "
+                    "and Group Chats are completely isolated and never readable here. Every review is audit-logged."
+                ),
+                "entries": entries,
+                "auditLogs": audit_logs[:30],
+            }
+
+    # ----------------- APP VERSION MANIFEST -----------------
+
+    def get_app_version(self):
+        default_manifest = {
+            "status": "ok",
+            "latestVersionName": "2.0",
+            "latestVersionCode": 2,
+            "minSupportedVersionCode": 1,
+            "isMandatory": False,
+            "updateEnabled": False,
+            "hasPublishedUpdate": False,
+            "releaseNotes": "AKASH SOCIAL v2.0 — Genuine real-time social networking, Reels, Stories, Group Chats & AI Studio.",
+            "downloadUrl": "https://ais-pre-nbduqyjp2ctwlyv7a2wxcb-764182476745.asia-southeast1.run.app/AKASH_SOCIAL_RELEASE.apk",
+            "publishedAtMs": 0,
+        }
+        stored = self._load_json(self.app_version_file, None)
+        if not isinstance(stored, dict):
+            return default_manifest
+        merged = dict(default_manifest)
+        merged.update(stored)
+        return merged
+
+    def publish_app_version(self, body, owner_id):
+        with self._lock:
+            current = self.get_app_version()
+            enabled = bool(body.get("updateEnabled", current.get("updateEnabled", False)))
+            updated = {
+                "status": "ok",
+                "latestVersionName": str(body.get("latestVersionName", current["latestVersionName"])).strip() or "2.0",
+                "latestVersionCode": int(body.get("latestVersionCode", current["latestVersionCode"])),
+                "minSupportedVersionCode": int(body.get("minSupportedVersionCode", current["minSupportedVersionCode"])),
+                "isMandatory": bool(body.get("isMandatory", False)),
+                "updateEnabled": enabled,
+                "hasPublishedUpdate": bool(body.get("hasPublishedUpdate", enabled)),
+                "releaseNotes": str(body.get("releaseNotes", current["releaseNotes"])).strip(),
+                "downloadUrl": str(body.get("downloadUrl", current["downloadUrl"])).strip(),
+                "publishedBy": owner_id,
+                "publishedAtMs": self.now_ms(),
+            }
+            self._save_json(self.app_version_file, updated)
+            return updated

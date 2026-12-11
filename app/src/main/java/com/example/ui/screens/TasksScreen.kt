@@ -28,7 +28,7 @@ import com.example.ads.SponsoredAdsRepository
 import com.example.model.*
 import com.example.ui.components.PremiumStarBadgeImage
 import com.example.ui.components.SponsoredAdsSection
-import com.example.ui.components.VipStarBadge
+import com.example.ui.components.VerifiedBadge
 import com.example.ui.theme.*
 
 @Composable
@@ -275,10 +275,10 @@ fun StarBadgeLiveTrackerCard(
     onClaimVip: () -> Unit
 ) {
     val isFansQualified = currentUser.fansCount >= 100
-    val isReachQualified = currentUser.totalReach >= 1000L
+    val isReachQualified = currentUser.totalReach >= 500L
     val isQualified = isFansQualified && isReachQualified
     val fansProgressFloat = (currentUser.fansCount / 100f).coerceIn(0f, 1f)
-    val reachProgressFloat = (currentUser.totalReach / 1000f).coerceIn(0f, 1f)
+    val reachProgressFloat = (currentUser.totalReach / 500f).coerceIn(0f, 1f)
 
     val expiryDateText = remember(currentUser.premiumTrialExpiresAtMs, currentUser.premiumTasksEarnedExpiresAtMs, currentUser.premiumSource) {
         val expiryMs = if (currentUser.premiumSource == "TRIAL") currentUser.premiumTrialExpiresAtMs else currentUser.premiumTasksEarnedExpiresAtMs
@@ -408,7 +408,7 @@ fun StarBadgeLiveTrackerCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Cumulative Reach:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Reach: ${currentUser.totalReach}/1,000", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Reach: ${currentUser.totalReach}/500", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text("${(reachProgressFloat * 100).toInt()}%", fontSize = 12.sp, fontWeight = FontWeight.Black, color = StreakFlame)
             }
@@ -428,9 +428,9 @@ fun StarBadgeLiveTrackerCard(
             // Remaining Status / Instructions
             val remainingText = when {
                 isQualified -> "Both thresholds satisfied! Tap below to unlock 20-Day Free Premium."
-                !isFansQualified && !isReachQualified -> "Remaining: ${100 - currentUser.fansCount} Fans and ${1000 - currentUser.totalReach} Reach to qualify for 20-Day Premium renewal."
-                !isFansQualified -> "Remaining: ${100 - currentUser.fansCount} Fans to qualify for 20-Day Premium renewal."
-                else -> "Remaining: ${1000 - currentUser.totalReach} Reach to qualify for 20-Day Premium renewal."
+                !isFansQualified && !isReachQualified -> "Remaining: ${(100 - currentUser.fansCount).coerceAtLeast(0)} Fans and ${(500L - currentUser.totalReach).coerceAtLeast(0L)} Reach to qualify for 20-Day Premium renewal."
+                !isFansQualified -> "Remaining: ${(100 - currentUser.fansCount).coerceAtLeast(0)} Fans to qualify for 20-Day Premium renewal."
+                else -> "Remaining: ${(500L - currentUser.totalReach).coerceAtLeast(0L)} Reach to qualify for 20-Day Premium renewal."
             }
 
             Surface(
@@ -483,7 +483,7 @@ fun StarBadgeLiveTrackerCard(
                         PremiumStarBadgeImage(size = 18.dp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (isQualified) "Claim 20-Day Free Premium Renewal" else "Earn 100 Fans & 1,000 Reach to Renew",
+                            text = if (isQualified) "Claim 20-Day Free Premium Renewal" else "Earn 100 Fans & 500 Reach to Renew",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             color = if (isQualified) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
@@ -522,7 +522,7 @@ fun VipStarStatusCard(
     onClaimLaunch: () -> Unit,
     onRenew: () -> Unit
 ) {
-    val isQualified = currentUser.fansCount >= 100 && currentUser.totalReach >= 1000L
+    val isQualified = currentUser.fansCount >= 100 && currentUser.totalReach >= 500L
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -539,7 +539,7 @@ fun VipStarStatusCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    VipStarBadge(size = 22.dp)
+                    VerifiedBadge(size = 22.dp)
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -600,7 +600,7 @@ fun VipStarStatusCard(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "After the 20-day starter trial, renew by satisfying creator requirements: at least 100 Fans (${currentUser.fansCount}/100) and at least 1,000 cumulative Reach (${currentUser.totalReach}/1,000). Never requires payment.",
+                        text = "After the 20-day starter trial, renew by satisfying creator requirements: at least 100 Fans (${currentUser.fansCount}/100) and at least 500 cumulative Reach (${currentUser.totalReach}/500). Never requires payment.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                         lineHeight = 15.sp
@@ -637,7 +637,7 @@ fun VipStarStatusCard(
                         .testTag("renew_vip_star_button")
                 ) {
                     Text(
-                        text = if (isQualified) "Renew VIP Star for +20 Days (Eligible)" else "Reach 100 Fans & 1,000 Reach to Renew",
+                        text = if (isQualified) "Renew VIP Star for +20 Days (Eligible)" else "Reach 100 Fans & 500 Reach to Renew",
                         fontWeight = FontWeight.Bold,
                         color = if (isQualified) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -653,7 +653,7 @@ fun VipStarStatusCard(
                         .testTag("renew_vip_star_button")
                 ) {
                     Text(
-                        text = if (isQualified) "Renew VIP Star for +20 Days (Eligible)" else "Active • 100 Fans & 1,000 Reach required for next cycle",
+                        text = if (isQualified) "Renew VIP Star for +20 Days (Eligible)" else "Active • 100 Fans & 500 Reach required for next cycle",
                         color = if (isQualified) VipGold else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }

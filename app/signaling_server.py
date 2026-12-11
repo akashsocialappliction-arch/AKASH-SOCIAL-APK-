@@ -36,6 +36,7 @@ MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB limit
 MAX_AD_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB limit for ad logos/thumbnails
 
 from sponsored_ads_engine import SponsoredAdsEngine, AdsEngineError
+from social_platform_engine import SocialPlatformEngine, PlatformEngineError
 ads_engine = SponsoredAdsEngine(DB_DIR)
 
 # In-memory maps
@@ -60,18 +61,13 @@ def save_json(path, data):
     except Exception:
         pass
 
-# Initialize Registered Users
+# Lazily bound after call_gemini_api is defined below
+platform_engine = None
+
 def get_registered_users():
-    default_users = [
-        {"id": "user_akash_dev", "username": "akash_dev", "name": "Akash Singh Parihar", "bio": "Owner, Creator & Developer of AKASH SOCIAL", "isOwner": True, "role": "OWNER", "isVip": True, "premiumSource": "PAID", "premiumMemberSinceMs": 1793750400000, "premiumPaidExpiresAtMs": 1793750400000 + 86400000 * 365, "avatarUrl": ""},
-        {"id": "user_aarav", "username": "aarav_creates", "name": "Aarav Sharma", "bio": "Digital artist & UI explorer from Bhopal", "isOwner": False, "role": "USER", "isVip": True, "premiumSource": "TASKS", "premiumMemberSinceMs": 1793750400000 - 86400000 * 5, "premiumTasksEarnedExpiresAtMs": 1793750400000 + 86400000 * 15, "avatarUrl": ""},
-        {"id": "user_priya_sharma", "username": "priya_art", "name": "Priya Sharma", "bio": "Digital Artist & Visual Storyteller", "isOwner": False, "role": "USER", "isVip": True, "premiumSource": "TRIAL", "premiumMemberSinceMs": 1793750400000 - 86400000 * 2, "avatarUrl": ""},
-        {"id": "user_rohit_verma", "username": "rohit_v", "name": "Rohit Verma", "bio": "Film Director & Reel Creator", "isOwner": False, "role": "USER", "isVip": False, "premiumSource": "NONE", "avatarUrl": ""},
-        {"id": "user_sneha_music", "username": "sneha_beats", "name": "Sneha Patel", "bio": "Music Producer & DJ", "isOwner": False, "role": "USER", "isVip": True, "premiumSource": "PAID", "premiumMemberSinceMs": 1793750400000 - 86400000 * 10, "avatarUrl": ""},
-        {"id": "user_vikram_fitness", "username": "vikram_fit", "name": "Vikram Rathore", "bio": "Fitness Coach & Calisthenics Athlete", "isOwner": False, "role": "USER", "isVip": False, "premiumSource": "NONE", "avatarUrl": ""}
-    ]
-    db_users = load_json(USERS_DB_FILE, default_users)
-    return db_users
+    if platform_engine is not None:
+        return platform_engine.get_users_raw()
+    return load_json(USERS_DB_FILE, [])
 
 def save_user_if_new(user_data):
     users = get_registered_users()
@@ -181,7 +177,7 @@ def call_gemini_api(payload, model="gemini-3.5-flash", timeout=15):
     key = get_gemini_api_key()
     if not key:
         return None, "API key not configured"
-    models_to_try = [model, "gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"]
+    models_to_try = [model, "gemini-4-hydrogen", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"]
     seen = set()
     for m in models_to_try:
         if m in seen:
@@ -204,6 +200,8 @@ def call_gemini_api(payload, model="gemini-3.5-flash", timeout=15):
         except Exception:
             continue
     return None, "Service temporarily unavailable"
+
+platform_engine = SocialPlatformEngine(DB_DIR, ads_engine=ads_engine, gemini_fn=call_gemini_api)
 
 def calculate_next_credit_refresh(user_data):
     """
@@ -393,19 +391,56 @@ async def handle_client(reader, writer):
 
         # ----------------- REST ENDPOINTS -----------------
 
-        # 1. App Version Check
-        if "GET /api/app/version" in req_str:
-            ver_obj = {
-                "status": "ok",
-                "latestVersionName": "2.0",
-                "latestVersionCode": 2,
-                "minSupportedVersionCode": 1,
-                "isMandatory": False,
-                "releaseNotes": "AKASH SOCIAL NAGOD — Complete AI Super Studio & Real-time Messaging",
-                "downloadUrl": "https://github.com/akashsingh/akash-social/releases/latest"
-            }
+        # 0. Real Auth & Session Management (PBKDF2-HMAC-SHA256 + Signed Bearer Tokens)
+        req_parts_early = req_str.split(" ")
+        early_method = req_parts_early[0].upper() if len(req_parts_early) >= 2 else ""
+        early_path = req_parts_early[1].split("?")[0] if len(req_parts_early) >= 2 else ""
+
+        if early_path.startswith("/api/auth/"):
+            try:
+                if early_method == "POST" and early_path == "/api/auth/register":
+                    body = await read_json_body(reader, headers)
+                    res = platform_engine.register_user(body)
+                    send_json_response(writer, res, status=201)
+                    return
+                if early_method == "POST" and early_path == "/api/auth/login":
+                    body = await read_json_body(reader, headers)
+                    res = platform_engine.login_user(body)
+                    send_json_response(writer, res)
+                    return
+                if early_method == "GET" and early_path == "/api/auth/session":
+                    res = platform_engine.verify_user_session(headers)
+                    send_json_response(writer, res)
+                    return
+                if early_method == "POST" and early_path == "/api/auth/recover":
+                    body = await read_json_body(reader, headers)
+                    res = platform_engine.recover_account(body)
+                    send_json_response(writer, res)
+                    return
+                if early_method == "POST" and early_path == "/api/auth/logout":
+                    res = platform_engine.logout_token(headers)
+                    send_json_response(writer, res)
+                    return
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+                return
+
+        # 1. App Version Check & Owner Release Manifest
+        if early_method == "GET" and early_path == "/api/app/version":
+            ver_obj = platform_engine.get_app_version()
             send_json_response(writer, ver_obj)
             return
+
+        if early_method == "POST" and early_path == "/api/app/version":
+            try:
+                owner_id = ads_engine.require_owner_auth(headers, get_registered_users())
+                body = await read_json_body(reader, headers)
+                updated = platform_engine.publish_app_version(body, owner_id)
+                send_json_response(writer, updated)
+                return
+            except AdsEngineError as ae:
+                send_json_response(writer, {"status": "error", "code": ae.code, "message": ae.message}, status=ae.status)
+                return
 
         # 2. Credits Init Endpoint (10,000 Free, 50,00,000 Premium)
         if "POST /api/credits/init" in req_str:
@@ -563,7 +598,7 @@ async def handle_client(reader, writer):
                 uname = u.get("username", "").lstrip("@").lower()
                 dname = u.get("name", "").lower()
                 if not query or query in uname or query in dname:
-                    safe_u = dict(u)
+                    safe_u = platform_engine.sanitize_user(dict(u))
                     safe_u["isPrivateAccount"] = is_private
                     if viewer_id != uid:
                         safe_u.pop("phoneNumber", None)
@@ -574,7 +609,17 @@ async def handle_client(reader, writer):
             send_json_response(writer, {"status": "ok", "users": matches})
             return
 
-        # 6B. User Profile Management API (Requirement 4 & 5: Profile picture & Social links privacy)
+        # 6B. User Profile Management & Close Friends API
+        if early_method == "POST" and early_path == "/api/users/close-friends":
+            try:
+                body = await read_json_body(reader, headers)
+                uid = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                res = platform_engine.update_close_friends(uid, body.get("closeFriendsIds", []))
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
         if "POST /api/users/profile" in req_str:
             body = await read_json_body(reader, headers)
             user_id = body.get("userId", "").strip()
@@ -591,7 +636,7 @@ async def handle_client(reader, writer):
             users = get_registered_users()
             u_obj = next((u for u in users if u["id"] == user_id), None)
             if not u_obj:
-                u_obj = {"id": user_id}
+                u_obj = {"id": user_id, "isOwner": False, "role": "USER"}
                 users.append(u_obj)
 
             u_obj["name"] = name
@@ -603,9 +648,19 @@ async def handle_client(reader, writer):
                 u_obj["socialLinks"] = social_links
             if "favouriteSong" in body:
                 u_obj["favouriteSong"] = body.get("favouriteSong")
+            if "fansCount" in body:
+                u_obj["fansCount"] = int(body.get("fansCount") or 0)
+            if "friendsCount" in body:
+                u_obj["friendsCount"] = int(body.get("friendsCount") or 0)
+            if "totalReach" in body:
+                u_obj["totalReach"] = int(body.get("totalReach") or 0)
+            if isinstance(body.get("friendIds"), list):
+                u_obj["friendIds"] = [str(x).strip() for x in body.get("friendIds") if str(x).strip()]
+            if isinstance(body.get("closeFriendsIds"), list):
+                u_obj["closeFriendsIds"] = [str(x).strip() for x in body.get("closeFriendsIds") if str(x).strip()]
 
             save_json(USERS_DB_FILE, users)
-            send_json_response(writer, {"status": "ok", "user": u_obj})
+            send_json_response(writer, {"status": "ok", "user": platform_engine.sanitize_user(u_obj)})
             return
 
         if "GET /api/users/profile" in req_str:
@@ -624,7 +679,7 @@ async def handle_client(reader, writer):
                     send_json_response(writer, {"status": "error", "code": "BLOCKED", "message": "User profile unavailable"}, status=403)
                     return
 
-            safe_user = dict(u_obj)
+            safe_user = platform_engine.sanitize_user(dict(u_obj))
             if viewer_id != target_user_id:
                 safe_user.pop("phoneNumber", None)
                 raw_links = safe_user.get("socialLinks", {})
@@ -634,7 +689,7 @@ async def handle_client(reader, writer):
             send_json_response(writer, {"status": "ok", "user": safe_user})
             return
 
-        # 7. Send Direct Message (REST fallback & persistence)
+        # 7. Send Direct Message (REST fallback & persistence — supports sharedPostId)
         if "POST /api/messages/send" in req_str:
             body = await read_json_body(reader, headers)
             sender_id = body.get("senderId", "").strip()
@@ -642,10 +697,18 @@ async def handle_client(reader, writer):
             text = body.get("text", "").strip()
             media_url = body.get("mediaUrl")
             media_type = body.get("mediaType")
+            shared_post_id = body.get("sharedPostId")
 
-            if not text and not media_url:
+            if not text and not media_url and not shared_post_id:
                 send_json_response(writer, {"status": "error", "message": "Message content cannot be empty"}, status=400)
                 return
+
+            if shared_post_id:
+                all_posts = load_json(POSTS_DB_FILE, [])
+                target_post = next((p for p in all_posts if p.get("id") == shared_post_id), None)
+                if target_post and not platform_engine.can_viewer_see_post(sender_id, target_post):
+                    send_json_response(writer, {"status": "error", "code": "FORBIDDEN", "message": "Cannot share a restricted post."}, status=403)
+                    return
 
             # Safety Check 1: Blocking enforcement (bidirectional)
             blocks_db = load_json(BLOCKS_DB_FILE, {})
@@ -712,6 +775,7 @@ async def handle_client(reader, writer):
                 "text": text,
                 "mediaUrl": media_url,
                 "mediaType": media_type,
+                "sharedPostId": shared_post_id,
                 "timestampText": timestamp_str,
                 "timestampMs": int(time.time() * 1000),
                 "status": "DELIVERED" if receiver_id in connected_sockets else "SENT"
@@ -739,16 +803,15 @@ async def handle_client(reader, writer):
             send_json_response(writer, {"status": "ok", "messages": thread})
             return
 
-        # 9. Mark Messages as Seen / Read (Requirement 3D)
+        # 9. Mark Messages as Seen / Read (accepts senderId/readerId or user2/user1)
         if "POST /api/messages/read" in req_str:
             body = await read_json_body(reader, headers)
-            sender_id = body.get("senderId", "").strip() # original sender
-            reader_id = body.get("readerId", "").strip() # current viewer
+            sender_id = (body.get("senderId") or body.get("user2") or "").strip()
+            reader_id = (body.get("readerId") or body.get("user1") or "").strip()
             message_ids = body.get("messageIds", [])
             mark_messages_as_seen(sender_id, reader_id, message_ids)
 
-            # Notify sender in real time if online
-            if sender_id in connected_sockets:
+            if sender_id and sender_id in connected_sockets:
                 asyncio.create_task(connected_sockets[sender_id].send_text(json.dumps({
                     "type": "MESSAGES_SEEN",
                     "readerId": reader_id,
@@ -827,38 +890,30 @@ async def handle_client(reader, writer):
             send_json_response(writer, {"status": "ok", "isTyping": is_typing})
             return
 
-        # 13. Genuine Premium Status Validation (Requirements 1, 3 & 4)
-        if "GET /api/users/premium-status" in req_str:
+        # 13. Genuine Premium Status, 20-Day Launch Trial & 100 Fans / 500 Reach Earned Claim
+        if early_method == "GET" and early_path == "/api/users/premium-status":
             user_id = parse_query_param(req_str, "userId")
-            users = get_registered_users()
-            user_obj = next((u for u in users if u["id"] == user_id), None)
-            now_ms = int(time.time() * 1000)
-            if user_obj:
-                is_vip = bool(user_obj.get("isVip", False))
-                prem_src = user_obj.get("premiumSource", "NONE")
-                member_since = user_obj.get("premiumMemberSinceMs", 1793750400000 if is_vip else 0)
-                expires_at = user_obj.get("premiumPaidExpiresAtMs", user_obj.get("premiumTasksEarnedExpiresAtMs", now_ms + 86400000 * 20 if is_vip else 0))
-                remaining_days = max(0, int((expires_at - now_ms) / (86400000))) if expires_at > now_ms else 0
-                is_active = is_vip and (expires_at == 0 or now_ms < expires_at or user_id == "user_akash_dev")
-                send_json_response(writer, {
-                    "status": "ok",
-                    "userId": user_id,
-                    "isPremiumActive": is_active,
-                    "membershipType": prem_src,
-                    "memberSinceMs": member_since,
-                    "expiresAtMs": expires_at,
-                    "remainingDays": remaining_days
-                })
-            else:
-                send_json_response(writer, {
-                    "status": "ok",
-                    "userId": user_id,
-                    "isPremiumActive": False,
-                    "membershipType": "NONE",
-                    "memberSinceMs": 0,
-                    "expiresAtMs": 0,
-                    "remainingDays": 0
-                })
+            send_json_response(writer, platform_engine.get_premium_status(user_id))
+            return
+
+        if early_method == "POST" and early_path == "/api/users/premium/claim-trial":
+            try:
+                body = await read_json_body(reader, headers)
+                uid = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                res = platform_engine.claim_launch_trial(uid)
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
+        if early_method == "POST" and early_path == "/api/users/premium/claim-earned":
+            try:
+                body = await read_json_body(reader, headers)
+                uid = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                res = platform_engine.claim_earned_premium(uid)
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
             return
 
         # 14. Server-Side Secure AI Agent Chat Proxy (Zero Client-Side Secret Exposure)
@@ -893,23 +948,28 @@ async def handle_client(reader, writer):
                 g_payload = dict(payload)
                 g_payload["tools"] = [{"googleSearch": {}}]
                 res_data, _ = call_gemini_api(g_payload, model="gemini-3.5-flash", timeout=12)
-                if res_data:
-                    is_grounded = True
 
             # If search grounding failed or was not requested, use direct knowledge
             if not res_data:
                 res_data, err = call_gemini_api(payload, model="gemini-3.5-flash", timeout=15)
-                is_grounded = False
 
             if res_data and "candidates" in res_data and len(res_data["candidates"]) > 0:
                 cand = res_data["candidates"][0]
                 text = cand.get("content", {}).get("parts", [{}])[0].get("text", "")
-                grounding = cand.get("groundingMetadata", {})
-                queries = grounding.get("webSearchQueries", [])
-                for chunk in grounding.get("groundingChunks", []):
-                    w = chunk.get("web", {})
-                    if w.get("uri"):
-                        sources.append({"title": w.get("title", "Web Source"), "url": w.get("uri")})
+                sources, queries, is_grounded = platform_engine.extract_grounding_metadata(cand)
+
+                try:
+                    last_user_msg = next((m.get("text", "") for m in reversed(messages) if m.get("role") in ("user", "human")), "")
+                    platform_engine.log_ai_activity(
+                        user_id=body.get("userId") or headers.get("x-user-id", "anonymous"),
+                        username=body.get("username", ""),
+                        source="AI_CHAT",
+                        prompt_text=last_user_msg,
+                        response_text=text,
+                        is_grounded=is_grounded,
+                    )
+                except Exception:
+                    pass
 
                 send_json_response(writer, {
                     "status": "ok",
@@ -925,20 +985,78 @@ async def handle_client(reader, writer):
                 }, status=503)
             return
 
+        # 14B. Server-Side Google Search Grounded Discover Summary
+        if "POST /api/ai/discover" in req_str:
+            body = await read_json_body(reader, headers)
+            try:
+                uid = body.get("userId") or headers.get("x-user-id", "")
+                res = platform_engine.discover_web_summary(
+                    query=body.get("query", ""),
+                    caller_id=uid,
+                    username=body.get("username", ""),
+                )
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
+        # 14C. Server-Side Google Search Creator Assist (Hashtags, Fact-Check Caption, Reel Script, Studio Boost)
+        if "POST /api/ai/creator-assist" in req_str:
+            body = await read_json_body(reader, headers)
+            try:
+                uid = body.get("userId") or headers.get("x-user-id", "")
+                res = platform_engine.creator_search_assist(
+                    mode=body.get("mode", "HASHTAGS"),
+                    topic=body.get("topic", ""),
+                    draft_caption=body.get("draftCaption", ""),
+                    post_type=body.get("postType", "POST"),
+                    caller_id=uid,
+                    username=body.get("username", ""),
+                )
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
         # 15. Server-Side AI Lyric Generation
         if "POST /api/ai/music/lyrics" in req_str:
             body = await read_json_body(reader, headers)
             prompt = body.get("prompt", "Inspiration and creativity")
             genre = body.get("genre", "Indian Bollywood")
+            use_grounding = bool(body.get("useGrounding", False))
             system_prompt = f"You are a music producer and songwriter for AKASH SOCIAL. Write creative, rhyming, original lyrics for a {genre} song about '{prompt}'. Include [Verse 1], [Chorus], and [Outro]. Support English, Hindi, and Hinglish. Keep it clean and under 150 words."
             payload = {
                 "contents": [{"role": "user", "parts": [{"text": f"Write lyrics for: {prompt}"}]}],
                 "systemInstruction": {"parts": [{"text": system_prompt}]}
             }
+            if use_grounding:
+                payload["tools"] = [{"googleSearch": {}}]
             res_data, _ = call_gemini_api(payload, model="gemini-3.5-flash", timeout=12)
+            if not res_data and use_grounding:
+                payload.pop("tools", None)
+                res_data, _ = call_gemini_api(payload, model="gemini-3.5-flash", timeout=12)
             if res_data and "candidates" in res_data:
-                lyrics = res_data["candidates"][0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                send_json_response(writer, {"status": "ok", "lyrics": lyrics.strip()})
+                cand = res_data["candidates"][0]
+                lyrics = cand.get("content", {}).get("parts", [{}])[0].get("text", "")
+                sources, queries, is_grounded = platform_engine.extract_grounding_metadata(cand)
+                try:
+                    platform_engine.log_ai_activity(
+                        user_id=body.get("userId") or headers.get("x-user-id", "anonymous"),
+                        username=body.get("username", ""),
+                        source="AI_LYRICS",
+                        prompt_text=f"[{genre}] {prompt}",
+                        response_text=lyrics,
+                        is_grounded=is_grounded,
+                    )
+                except Exception:
+                    pass
+                send_json_response(writer, {
+                    "status": "ok",
+                    "lyrics": lyrics.strip(),
+                    "isGrounded": is_grounded,
+                    "searchQueries": queries,
+                    "sources": sources,
+                })
             else:
                 send_json_response(writer, {"status": "error", "message": "Lyrics generation failed"}, status=500)
             return
@@ -969,6 +1087,16 @@ async def handle_client(reader, writer):
                                 break
                     except Exception:
                         pass
+            try:
+                platform_engine.log_ai_activity(
+                    user_id=body.get("userId") or headers.get("x-user-id", "anonymous"),
+                    username=body.get("username", ""),
+                    source="AI_IMAGE",
+                    prompt_text=prompt,
+                    response_text="Generated image asset" if img_b64 else "Procedural image fallback",
+                )
+            except Exception:
+                pass
             if img_b64:
                 send_json_response(writer, {"status": "ok", "imageBase64": img_b64})
             else:
@@ -983,6 +1111,16 @@ async def handle_client(reader, writer):
             body = await read_json_body(reader, headers)
             prompt = body.get("prompt", "")
             duration = int(body.get("duration", 5))
+            try:
+                platform_engine.log_ai_activity(
+                    user_id=body.get("userId") or headers.get("x-user-id", "anonymous"),
+                    username=body.get("username", ""),
+                    source="AI_VIDEO",
+                    prompt_text=prompt,
+                    response_text=f"AI Motion Studio request ({duration}s)",
+                )
+            except Exception:
+                pass
             send_json_response(writer, {
                 "status": "fallback",
                 "message": "Rendered via AKASH AI Motion Studio"
@@ -1060,23 +1198,25 @@ async def handle_client(reader, writer):
             })
             return
 
-        # 19. Admin Moderation Reports Queue (Section 6: Admin Moderation)
-        if "GET /api/safety/reports" in req_str:
-            passcode = parse_query_param(req_str, "passcode") or headers.get("authorization", "").replace("Bearer ", "")
-            if passcode != "1234" and passcode != "akash_owner_secret":
-                send_json_response(writer, {"status": "error", "message": "Unauthorized access to moderation queue"}, status=401)
+        # 19. Admin Moderation Reports Queue (Strict Owner RBAC — zero hardcoded passcodes)
+        if early_method == "GET" and early_path == "/api/safety/reports":
+            try:
+                ads_engine.require_owner_auth(headers, get_registered_users())
+            except AdsEngineError as ae:
+                send_json_response(writer, {"status": "error", "code": ae.code, "message": ae.message}, status=ae.status)
                 return
             reports = load_json(REPORTS_DB_FILE, [])
             send_json_response(writer, {"status": "ok", "reports": reports})
             return
 
-        # 20. Admin Moderation Action
-        if "POST /api/safety/moderate" in req_str:
-            body = await read_json_body(reader, headers)
-            passcode = body.get("passcode") or headers.get("authorization", "").replace("Bearer ", "")
-            if passcode != "1234" and passcode != "akash_owner_secret":
-                send_json_response(writer, {"status": "error", "message": "Unauthorized"}, status=401)
+        # 20. Admin Moderation Action (Strict Owner RBAC — zero hardcoded passcodes)
+        if early_method == "POST" and early_path == "/api/safety/moderate":
+            try:
+                ads_engine.require_owner_auth(headers, get_registered_users())
+            except AdsEngineError as ae:
+                send_json_response(writer, {"status": "error", "code": ae.code, "message": ae.message}, status=ae.status)
                 return
+            body = await read_json_body(reader, headers)
             report_id = body.get("reportId", "").strip()
             action = body.get("action", "DISMISS").strip() # DISMISS, CONTENT_REMOVED, USER_WARNED, USER_SUSPENDED
             notes = body.get("notes", "").strip()
@@ -1503,47 +1643,166 @@ async def handle_client(reader, writer):
             writer.close()
             return
 
-        # 20. Posts & Reels Persistence API (cross-device video/mention metadata)
-        if "POST /api/posts" in req_str:
+        # 20. Posts & Reels Persistence API (with PostPrivacy: PUBLIC, PRIVATE, CLOSE_FRIENDS)
+        if early_method == "POST" and early_path == "/api/posts":
             body = await read_json_body(reader, headers)
-            post_id = body.get("id") or f"post_{int(time.time() * 1000)}"
-            post_obj = {
-                "id": post_id,
-                "authorId": body.get("authorId", ""),
-                "authorName": body.get("authorName", ""),
-                "authorUsername": body.get("authorUsername", "").lstrip("@"),
-                "type": body.get("type", "PHOTO"),
-                "caption": body.get("caption", ""),
-                "hashtags": body.get("hashtags", []),
-                "mentions": body.get("mentions", []),
-                "mediaUri": body.get("mediaUri"),
-                "thumbnailUri": body.get("thumbnailUri"),
-                "videoDurationSeconds": int(body.get("videoDurationSeconds", 0)),
-                "videoCropAspect": body.get("videoCropAspect"),
-                "trimStartMs": int(body.get("trimStartMs", 0)),
-                "trimEndMs": int(body.get("trimEndMs", 0)),
-                "audioTrack": body.get("audioTrack"),
-                "timestampMs": int(time.time() * 1000)
-            }
-            posts = load_json(POSTS_DB_FILE, [])
-            posts = [p for p in posts if p.get("id") != post_id]
-            posts.insert(0, post_obj)
-            save_json(POSTS_DB_FILE, posts)
-            send_json_response(writer, {"status": "ok", "post": post_obj})
+            res = platform_engine.create_or_update_post(body)
+            send_json_response(writer, res)
             return
 
-        if "GET /api/posts" in req_str:
-            viewer_id = parse_query_param(req_str, "viewerId")
-            posts = load_json(POSTS_DB_FILE, [])
-            blocks_db = load_json(BLOCKS_DB_FILE, {})
-            filtered_posts = []
-            for p in posts:
-                aid = p.get("authorId")
-                if viewer_id and (viewer_id in blocks_db.get(aid, []) or aid in blocks_db.get(viewer_id, [])):
-                    continue
-                filtered_posts.append(p)
-            send_json_response(writer, {"status": "ok", "posts": filtered_posts})
+        if early_method == "GET" and early_path == "/api/posts":
+            viewer_id = parse_query_param(req_str, "viewerId") or headers.get("x-user-id", "")
+            send_json_response(writer, platform_engine.list_posts_for_viewer(viewer_id))
             return
+
+        if early_method == "GET" and early_path.startswith("/api/posts/"):
+            post_id = early_path.replace("/api/posts/", "", 1).strip("/")
+            viewer_id = parse_query_param(req_str, "viewerId") or headers.get("x-user-id", "")
+            try:
+                send_json_response(writer, platform_engine.get_post_for_viewer(post_id, viewer_id))
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
+        # 20B. Group Chats API (membership + creator/admin RBAC + media + sharedPostId)
+        if early_path.startswith("/api/groups"):
+            try:
+                if early_method == "POST" and early_path == "/api/groups/create":
+                    body = await read_json_body(reader, headers)
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("creatorId", ""))
+                    res = platform_engine.create_group(body, caller_id)
+                    send_json_response(writer, res)
+                    return
+
+                if early_method == "GET" and early_path == "/api/groups/list":
+                    uid = platform_engine.extract_verified_user_id(headers, parse_query_param(req_str, "userId"))
+                    send_json_response(writer, platform_engine.list_groups(uid))
+                    return
+
+                if early_method == "POST" and early_path == "/api/groups/messages/send":
+                    body = await read_json_body(reader, headers)
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("senderId", ""))
+                    res = platform_engine.send_group_message(body, caller_id)
+                    for member_id in res.get("recipientMemberIds", []):
+                        if member_id in connected_sockets:
+                            ws_payload = dict(res["message"])
+                            ws_payload["type"] = "GROUP_MESSAGE"
+                            asyncio.create_task(connected_sockets[member_id].send_text(json.dumps(ws_payload)))
+                    send_json_response(writer, {"status": "ok", "message": res["message"], "group": res["group"]})
+                    return
+
+                if early_method == "GET" and early_path == "/api/groups/messages/list":
+                    gid = parse_query_param(req_str, "groupId")
+                    caller_id = platform_engine.extract_verified_user_id(headers, parse_query_param(req_str, "userId"))
+                    send_json_response(writer, platform_engine.list_group_messages(gid, caller_id))
+                    return
+
+                if early_method == "POST" and early_path == "/api/groups/messages/read":
+                    body = await read_json_body(reader, headers)
+                    gid = str(body.get("groupId", "")).strip()
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    send_json_response(writer, platform_engine.mark_group_read(gid, caller_id))
+                    return
+
+                if early_method == "POST" and early_path == "/api/groups/update":
+                    body = await read_json_body(reader, headers)
+                    gid = str(body.get("groupId", "")).strip()
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    send_json_response(writer, platform_engine.update_group(gid, body, caller_id))
+                    return
+
+                if early_method == "POST" and early_path == "/api/groups/members/add":
+                    body = await read_json_body(reader, headers)
+                    gid = str(body.get("groupId", "")).strip()
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    send_json_response(writer, platform_engine.add_group_member(gid, caller_id, body.get("targetUserId", "")))
+                    return
+
+                if early_method == "POST" and early_path == "/api/groups/members/remove":
+                    body = await read_json_body(reader, headers)
+                    gid = str(body.get("groupId", "")).strip()
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    send_json_response(writer, platform_engine.remove_group_member(gid, caller_id, body.get("targetUserId", "")))
+                    return
+
+                if early_method == "POST" and early_path == "/api/groups/leave":
+                    body = await read_json_body(reader, headers)
+                    gid = str(body.get("groupId", "")).strip()
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    send_json_response(writer, platform_engine.leave_group(gid, caller_id))
+                    return
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+                return
+
+        # 20C. Feedback & AI Feedback Assistant + Notifications + Privacy-First Owner AI Review
+        if early_path.startswith("/api/feedback/") or early_path.startswith("/api/admin/feedback") or early_path == "/api/ai/activity" or early_path == "/api/admin/ai-activity" or early_path.startswith("/api/notifications/"):
+            try:
+                if early_method == "POST" and early_path == "/api/feedback/submit":
+                    body = await read_json_body(reader, headers)
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    send_json_response(writer, platform_engine.submit_feedback(body, caller_id))
+                    return
+
+                if early_method == "GET" and early_path == "/api/feedback/mine":
+                    uid = platform_engine.extract_verified_user_id(headers, parse_query_param(req_str, "userId"))
+                    send_json_response(writer, platform_engine.list_my_feedback(uid))
+                    return
+
+                if early_method == "GET" and early_path == "/api/notifications/list":
+                    uid = platform_engine.extract_verified_user_id(headers, parse_query_param(req_str, "userId"))
+                    send_json_response(writer, platform_engine.list_notifications(uid))
+                    return
+
+                if early_method == "POST" and early_path == "/api/notifications/read":
+                    body = await read_json_body(reader, headers)
+                    uid = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    send_json_response(writer, platform_engine.mark_notifications_read(uid, body.get("notificationIds")))
+                    return
+
+                if early_method == "POST" and early_path == "/api/ai/activity":
+                    body = await read_json_body(reader, headers)
+                    uid = platform_engine.extract_verified_user_id(headers, body.get("userId", "anonymous"))
+                    res = platform_engine.log_ai_activity(
+                        user_id=uid,
+                        username=body.get("username", ""),
+                        source=body.get("source", "AI_CHAT"),
+                        prompt_text=body.get("promptPreview") or body.get("prompt", ""),
+                        response_text=body.get("responsePreview") or body.get("response", ""),
+                        is_grounded=bool(body.get("isGrounded", False)),
+                    )
+                    send_json_response(writer, res)
+                    return
+
+                if early_path == "/api/admin/feedback" and early_method == "GET":
+                    ads_engine.require_owner_auth(headers, get_registered_users())
+                    send_json_response(writer, platform_engine.list_all_feedback())
+                    return
+
+                if early_path.startswith("/api/admin/feedback/") and early_path.endswith("/status") and early_method == "POST":
+                    owner_id = ads_engine.require_owner_auth(headers, get_registered_users())
+                    fb_id = early_path[len("/api/admin/feedback/"):-len("/status")].strip("/")
+                    body = await read_json_body(reader, headers)
+                    res = platform_engine.update_feedback(fb_id, body, owner_id)
+                    notif = res.get("notification")
+                    if notif and notif.get("recipientUserId") in connected_sockets:
+                        ws_n = dict(notif)
+                        ws_n["eventType"] = "FEEDBACK_NOTIFICATION"
+                        asyncio.create_task(connected_sockets[notif["recipientUserId"]].send_text(json.dumps(ws_n)))
+                    send_json_response(writer, res)
+                    return
+
+                if early_path == "/api/admin/ai-activity" and early_method == "GET":
+                    owner_id = ads_engine.require_owner_auth(headers, get_registered_users())
+                    filter_user = parse_query_param(req_str, "userId")
+                    send_json_response(writer, platform_engine.list_ai_activity_for_owner(owner_id, filter_user))
+                    return
+            except AdsEngineError as ae:
+                send_json_response(writer, {"status": "error", "code": ae.code, "message": ae.message}, status=ae.status)
+                return
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+                return
 
         # 21. Owner Auth & RBAC + Sponsored Ads, Rotation, Reward Verification & Analytics
         req_parts = req_str.split(" ")
@@ -1563,6 +1822,7 @@ async def handle_client(reader, writer):
                         body.get("userId") or headers.get("x-user-id", ""),
                         body.get("passkey", ""),
                         get_registered_users(),
+                        confirm_passkey=body.get("confirmPasskey"),
                     )
                     send_json_response(writer, res)
                     return
@@ -1572,6 +1832,30 @@ async def handle_client(reader, writer):
                     res = ads_engine.login_owner(
                         body.get("userId") or headers.get("x-user-id", ""),
                         body.get("passkey", ""),
+                        get_registered_users(),
+                    )
+                    send_json_response(writer, res)
+                    return
+
+                if http_method == "POST" and http_path == "/api/owner/auth/reset":
+                    body = await read_json_body(reader, headers)
+                    res = ads_engine.reset_owner_passkey(
+                        body.get("userId") or headers.get("x-user-id", ""),
+                        body.get("recoverySecret", ""),
+                        get_registered_users(),
+                        headers=headers,
+                    )
+                    send_json_response(writer, res)
+                    return
+
+                if http_method == "POST" and http_path == "/api/owner/auth/change-password":
+                    body = await read_json_body(reader, headers)
+                    res = ads_engine.change_owner_passkey(
+                        body.get("userId") or headers.get("x-user-id", ""),
+                        headers,
+                        body.get("currentPasskey", ""),
+                        body.get("newPasskey", ""),
+                        body.get("confirmPasskey", ""),
                         get_registered_users(),
                     )
                     send_json_response(writer, res)

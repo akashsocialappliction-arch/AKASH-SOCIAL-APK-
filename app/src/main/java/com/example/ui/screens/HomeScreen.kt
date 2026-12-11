@@ -61,6 +61,8 @@ fun HomeScreen(
     onOpenReelCamera: () -> Unit = {},
     onSharePost: (String) -> Unit = {},
     onDirectMessagePost: (String, String) -> Unit = { _, _ -> },
+    groupChats: List<GroupChat> = emptyList(),
+    onSendGroupPost: (String, String) -> Unit = { _, _ -> },
     onShareApp: () -> Unit = {},
     onNavigateToCreate: () -> Unit = {},
     socialNotes: List<SocialNote> = emptyList(),
@@ -96,18 +98,6 @@ fun HomeScreen(
                     .testTag("home_feed_list"),
                 contentPadding = PaddingValues(vertical = 8.dp)
             ) {
-            // Modern Social Notes Shelf (Section 1: Sharing Short Notes, Music & Audience)
-            item {
-                NotesShelfRow(
-                    currentUser = currentUser,
-                    notes = socialNotes,
-                    onOpenCreateNote = onOpenCreateNote,
-                    onNoteClick = onNoteClick,
-                    onOwnNoteClick = onOwnNoteClick,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-            }
-
             // Horizontal Creator Story / StarClips bar
             item {
                 CreatorStoryBar(
@@ -177,13 +167,18 @@ fun HomeScreen(
         }
     }
 
-        // Interactive Share Media Bottom Sheet (Direct DM Share + System Share)
+        // Interactive Share Media Bottom Sheet (Direct DM Share + Group Chat Share + System Share)
         if (activeSharePost != null) {
             ShareMediaBottomSheet(
                 post = activeSharePost!!,
                 friends = creators.filter { it.id != currentUser.id },
+                groups = groupChats,
                 onSendDirectMessage = { partnerId, postId ->
                     onDirectMessagePost(partnerId, postId)
+                    onSharePost(postId)
+                },
+                onSendGroupMessage = { groupId, postId ->
+                    onSendGroupPost(groupId, postId)
                     onSharePost(postId)
                 },
                 onNativeShareComplete = {
@@ -596,9 +591,9 @@ fun SpotlightHeroCard(
                             fontSize = 14.5.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (creator.vipStarActive) {
+                        if (creator.isPremiumActive() && creator.isBadgeVisible("vip_star")) {
                             Spacer(modifier = Modifier.width(4.dp))
-                            VipStarBadge(size = 14.dp)
+                            VerifiedBadge(size = 14.dp)
                         }
                     }
                     Text(
@@ -849,20 +844,9 @@ fun PostCard(
                                 fontSize = 14.5.sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            // Consolidate to at most primary role badge + VIP star to avoid visual clutter
-                            if (post.authorId == "user_akash_dev") {
+                            if (post.authorHasVipStar || post.authorId == "user_akash_dev") {
                                 Spacer(modifier = Modifier.width(5.dp))
-                                OwnerBadge(size = 13.dp, showLabel = false)
-                            } else if (post.authorHasDeveloperBadge) {
-                                Spacer(modifier = Modifier.width(5.dp))
-                                DeveloperBadge(size = 13.dp, showLabel = false)
-                            } else if (post.authorHasCreatorBadge) {
-                                Spacer(modifier = Modifier.width(5.dp))
-                                CreatorBadge(size = 13.dp, showLabel = false)
-                            }
-                            if (post.authorHasVipStar) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                VipStarBadge(size = 13.dp)
+                                VerifiedBadge(size = 14.dp)
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -876,6 +860,14 @@ fun PostCard(
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (post.privacy != PostPrivacy.PUBLIC) {
+                                Text(
+                                    text = if (post.privacy == PostPrivacy.CLOSE_FRIENDS) " • Close Friends" else " • Friends",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (post.privacy == PostPrivacy.CLOSE_FRIENDS) FriendEmerald else ReachCyanGlow
+                                )
+                            }
                         }
                     }
                 }
@@ -1326,7 +1318,7 @@ fun CommentsBottomSheet(
                                     )
                                     if (comment.hasVipStar) {
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        VipStarBadge(size = 12.dp)
+                                        VerifiedBadge(size = 12.dp)
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(

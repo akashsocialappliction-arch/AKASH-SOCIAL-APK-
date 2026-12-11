@@ -3,12 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AKASH SOCIAL NAGOD — Official Android APK Download</title>
+    <title>AKASH SOCIAL NAGOD — Official Release Portal</title>
     <link rel="icon" type="image/png" href="/app/src/main/res/drawable/ic_launcher_foreground.png">
     <style>
         :root {
             --bg-gradient: linear-gradient(135deg, #090D16 0%, #111827 50%, #06090F 100%);
-            --card-bg: rgba(17, 24, 39, 0.92);
+            --card-bg: rgba(17, 24, 39, 0.94);
             --card-border: rgba(99, 102, 241, 0.28);
             --card-shadow: 0 24px 48px rgba(0, 0, 0, 0.65), 0 0 40px rgba(79, 70, 229, 0.12);
             --text-primary: #F8FAFC;
@@ -16,7 +16,7 @@
             --text-muted: #64748B;
             --primary-accent: #6366F1;
             --primary-gradient: linear-gradient(135deg, #4F46E5 0%, #06B6D4 100%);
-            --instructions-bg: rgba(15, 23, 42, 0.75);
+            --instructions-bg: rgba(15, 23, 42, 0.78);
             --instructions-border: rgba(255, 255, 255, 0.08);
             --secondary-btn-bg: rgba(255, 255, 255, 0.06);
             --secondary-btn-border: rgba(255, 255, 255, 0.14);
@@ -26,6 +26,7 @@
             --badge-color: #818CF8;
             --toggle-bg: rgba(255, 255, 255, 0.12);
             --toggle-thumb: #F8FAFC;
+            --mono-bg: rgba(2, 6, 23, 0.65);
         }
 
         html[data-theme="light"] {
@@ -48,6 +49,7 @@
             --badge-color: #4338CA;
             --toggle-bg: #CBD5E1;
             --toggle-thumb: #4F46E5;
+            --mono-bg: #E2E8F0;
         }
 
         * {
@@ -55,7 +57,7 @@
             margin: 0;
             padding: 0;
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-            transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
         }
 
         body {
@@ -70,7 +72,7 @@
         }
 
         .container {
-            max-width: 460px;
+            max-width: 500px;
             width: 100%;
             background: var(--card-bg);
             backdrop-filter: blur(20px);
@@ -81,10 +83,8 @@
             text-align: center;
             box-shadow: var(--card-shadow);
             position: relative;
-            animation: containerFadeIn 0.65s cubic-bezier(0.16, 1, 0.3, 1) both;
         }
 
-        /* Top Bar: Brand Tag and Theme Toggle Switch */
         .top-bar {
             display: flex;
             align-items: center;
@@ -100,7 +100,7 @@
             color: var(--text-muted);
             display: flex;
             align-items: center;
-            gap: 5px;
+            gap: 6px;
         }
 
         .platform-dot {
@@ -109,10 +109,8 @@
             background: #10B981;
             border-radius: 50%;
             display: inline-block;
-            box-shadow: 0 0 6px #10B981;
         }
 
-        /* Theme Toggle Switch */
         .theme-toggle-container {
             display: flex;
             align-items: center;
@@ -136,7 +134,6 @@
             background: rgba(0, 0, 0, 0.2);
             border-radius: 10px;
             display: inline-block;
-            transition: background 0.2s;
         }
 
         .theme-switch-slider {
@@ -148,22 +145,20 @@
             background: var(--toggle-thumb);
             border-radius: 50%;
             transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
         }
 
         html[data-theme="light"] .theme-switch-slider {
             transform: translateX(18px);
         }
 
-        /* App Icon & Branding */
         .icon-wrapper {
             width: 88px;
             height: 88px;
             margin: 0 auto 16px;
             border-radius: 22px;
             overflow: hidden;
-            box-shadow: 0 10px 25px rgba(79, 70, 229, 0.35);
-            border: 2px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 10px 25px rgba(79, 70, 229, 0.3);
+            border: 2px solid rgba(255, 255, 255, 0.18);
             background: #0B0F17;
             display: flex;
             align-items: center;
@@ -215,129 +210,65 @@
             margin-bottom: 20px;
         }
 
-        /* Download Button & Processing States */
-        .download-box {
-            margin-bottom: 16px;
-            position: relative;
-        }
-
         .btn-download {
             display: flex;
             align-items: center;
             justify-content: center;
             gap: 10px;
             width: 100%;
-            padding: 15px 20px;
+            padding: 15px 18px;
             background: var(--primary-gradient);
             color: #FFFFFF;
-            font-size: 16px;
+            font-size: 15px;
             font-weight: 700;
             text-decoration: none;
             border-radius: 16px;
             border: none;
             cursor: pointer;
-            box-shadow: 0 8px 20px rgba(79, 70, 229, 0.38);
-            transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.2s ease;
+            box-shadow: 0 8px 20px rgba(79, 70, 229, 0.35);
+            margin-bottom: 10px;
         }
 
         .btn-download:active {
-            transform: scale(0.985);
-        }
-
-        .btn-download:disabled {
-            opacity: 0.85;
-            cursor: not-allowed;
-        }
-
-        /* Spinner Animation */
-        .spinner {
-            display: none;
-            width: 18px;
-            height: 18px;
-            border: 2.5px solid rgba(255, 255, 255, 0.35);
-            border-top-color: #FFFFFF;
-            border-radius: 50%;
-            animation: spin 0.75s linear infinite;
-        }
-
-        @keyframes spin {
-            to {
-                transform: rotate(360deg);
-            }
-        }
-
-        /* Progress Bar Container */
-        .progress-container {
-            display: none;
-            margin-top: 10px;
-            background: rgba(0, 0, 0, 0.12);
-            border: 1px solid var(--instructions-border);
-            border-radius: 12px;
-            padding: 10px 14px;
-            text-align: left;
-            animation: fadeIn 0.2s ease;
-        }
-
-        .progress-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-size: 12px;
-            font-weight: 600;
-            color: var(--text-secondary);
-            margin-bottom: 6px;
-        }
-
-        .progress-bar-bg {
-            width: 100%;
-            height: 8px;
-            background: rgba(148, 163, 184, 0.2);
-            border-radius: 4px;
-            overflow: hidden;
-            position: relative;
-        }
-
-        .progress-bar-fill {
-            height: 100%;
-            width: 0%;
-            background: linear-gradient(90deg, #6366F1, #06B6D4);
-            border-radius: 4px;
-            transition: width 0.15s ease-out;
-        }
-
-        .progress-status-text {
-            font-size: 11px;
-            color: var(--text-muted);
-            margin-top: 5px;
-            font-weight: 500;
+            transform: scale(0.99);
         }
 
         .btn-secondary {
-            display: block;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
             width: 100%;
             padding: 12px 16px;
             background: var(--secondary-btn-bg);
             color: var(--secondary-btn-text);
-            font-size: 13.5px;
+            font-size: 13px;
             font-weight: 600;
             text-decoration: none;
             border-radius: 14px;
             border: 1px solid var(--secondary-btn-border);
-            margin-bottom: 20px;
+            margin-bottom: 10px;
         }
 
+        .btn-accent-outline {
+            background: rgba(99, 102, 241, 0.14);
+            border-color: rgba(99, 102, 241, 0.4);
+            color: var(--badge-color);
+            font-weight: 700;
+        }
+
+        .checksum-card,
+        .compatibility-card,
         .instructions {
             text-align: left;
             background: var(--instructions-bg);
             border: 1px solid var(--instructions-border);
             border-radius: 16px;
             padding: 16px;
-            font-size: 12.5px;
-            color: var(--text-secondary);
-            line-height: 1.6;
+            margin-top: 14px;
         }
 
-        .instructions h3 {
+        .section-heading {
             font-size: 12px;
             font-weight: 700;
             color: var(--text-primary);
@@ -346,22 +277,17 @@
             letter-spacing: 0.6px;
         }
 
-        .instructions ol {
-            padding-left: 18px;
-        }
-
-        .instructions li {
-            margin-bottom: 4px;
-        }
-
-        /* Compatibility Check Card */
-        .compatibility-card {
-            text-align: left;
-            background: var(--instructions-bg);
-            border: 1px solid var(--instructions-border);
-            border-radius: 16px;
-            padding: 16px;
-            margin-bottom: 14px;
+        .checksum-pre {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 10.5px;
+            line-height: 1.5;
+            background: var(--mono-bg);
+            color: var(--text-secondary);
+            padding: 10px;
+            border-radius: 10px;
+            overflow-x: auto;
+            word-break: break-all;
+            white-space: pre-wrap;
         }
 
         .compatibility-header {
@@ -429,10 +355,6 @@
             font-weight: 600;
             cursor: pointer;
             flex-shrink: 0;
-        }
-
-        .compat-recheck-btn:hover {
-            border-color: var(--primary-accent);
         }
 
         .compatibility-list {
@@ -542,45 +464,41 @@
             line-height: 1.4;
         }
 
+        .instructions {
+            font-size: 12.5px;
+            color: var(--text-secondary);
+            line-height: 1.6;
+        }
+
+        .instructions ol {
+            padding-left: 18px;
+        }
+
+        .instructions li {
+            margin-bottom: 4px;
+        }
+
         .footer {
             margin-top: 18px;
             font-size: 11px;
             color: var(--text-muted);
+            line-height: 1.6;
         }
 
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(-4px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-
-        @keyframes containerFadeIn {
-            from {
-                opacity: 0;
-                transform: translateY(14px) scale(0.985);
-            }
-            to {
-                opacity: 1;
-                transform: translateY(0) scale(1);
-            }
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-            .container {
-                animation: none;
-            }
+        .footer a {
+            color: var(--badge-color);
+            text-decoration: none;
         }
     </style>
 </head>
 <body>
     <div class="container">
-        <!-- Top Bar: Platform Indicator & Theme Toggle Switch -->
         <div class="top-bar">
             <div class="platform-tag">
                 <span class="platform-dot"></span>
-                <span>Nagod Verified Release</span>
+                <span>Signed Public Release</span>
             </div>
 
-            <!-- Theme Toggle Switch -->
             <div class="theme-toggle-container" id="themeToggleBtn" title="Toggle Light / Dark Theme">
                 <span class="theme-toggle-icon">🌙</span>
                 <div class="theme-switch">
@@ -590,7 +508,6 @@
             </div>
         </div>
 
-        <!-- App Icon -->
         <div class="icon-wrapper">
             <img src="/app/src/main/res/drawable/ic_akash_social_logo.jpg" alt="AKASH SOCIAL Logo">
         </div>
@@ -598,53 +515,45 @@
         <h1>AKASH SOCIAL NAGOD</h1>
 
         <div class="badge-row">
-            <span class="badge">v2.0.0 (Build 2)</span>
-            <span class="badge badge-green">✓ Verified Release APK (24.3 MB)</span>
-            <span class="badge">Android 7.0 - 15+</span>
+            <span class="badge">v2.0 (Build 2)</span>
+            <span class="badge badge-green" id="apkSizeBadge">✓ Signed Release APK</span>
+            <span class="badge">Android 7.0+ (API 24+)</span>
         </div>
 
         <p class="desc">
-            The authentic social network for creators: vertical video Reels, CameraX recording, real fans & mutual friendships, and direct private messaging.
+            Creator social networking with vertical Reels, CameraX capture, Fans &amp; mutual Friends, Close Friends &amp; Private posts, Group Chats, Sponsored Rewards, and Gemini AI support.
         </p>
 
-        <!-- Download Action with Visual Progress Bar & Spinner Animation -->
-        <div class="download-box">
-            <button id="downloadBtn" class="btn-download" type="button">
-                <span id="downloadSpinner" class="spinner"></span>
-                <span id="downloadBtnIcon">⬇️</span>
-                <span id="downloadBtnText">Download APK (Direct Install)</span>
-            </button>
-
-            <!-- Progress Bar & Processing Status -->
-            <div id="progressContainer" class="progress-container">
-                <div class="progress-header">
-                    <span id="progressPhaseText">Fetching release package...</span>
-                    <span id="progressPercentage">0%</span>
-                </div>
-                <div class="progress-bar-bg">
-                    <div id="progressBarFill" class="progress-bar-fill"></div>
-                </div>
-                <div id="progressStatusSubtext" class="progress-status-text">
-                    Connecting to release server (AKASH_SOCIAL_NAGOD.apk)...
-                </div>
-            </div>
-        </div>
-
-        <!-- Primary Direct Download Links -->
-        <a href="/AKASH_SOCIAL_LATEST_UPDATED.apk" download="AKASH_SOCIAL_LATEST_UPDATED.apk" class="btn-download" style="text-decoration: none; margin-bottom: 12px; display: flex; align-items: center; justify-content: center; gap: 10px;">
+        <!-- Real Direct Release Artifacts -->
+        <a href="/AKASH_SOCIAL_RELEASE.apk" download="AKASH_SOCIAL_RELEASE.apk" class="btn-download" id="primaryApkLink">
             <span>⬇️</span>
-            <span>Download APK: AKASH_SOCIAL_LATEST_UPDATED.apk (25 MB)</span>
+            <span id="primaryApkLabel">Download Signed Release APK (AKASH_SOCIAL_RELEASE.apk)</span>
         </a>
 
-        <!-- Project Source Code ZIP Download -->
-        <a href="/AKASH_SOCIAL_LATEST_UPDATED.zip" download="AKASH_SOCIAL_LATEST_UPDATED.zip" class="btn-secondary" style="background: rgba(99, 102, 241, 0.16); border-color: rgba(99, 102, 241, 0.45); color: #818CF8; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 12px;">
-            <span>📦</span> Download Project ZIP: AKASH_SOCIAL_LATEST_UPDATED.zip (7.5 MB)
+        <a href="/AKASH_SOCIAL_APK_PACKAGE.zip" download="AKASH_SOCIAL_APK_PACKAGE.zip" class="btn-secondary btn-accent-outline" id="apkBundleLink">
+            <span>🛡️</span>
+            <span id="apkBundleLabel">Download APK Bundle + SHA-256 + Install Guide (.zip)</span>
         </a>
 
-        <!-- Universal Release APK Secondary Mirror -->
-        <a href="/build-outputs/AKASH_SOCIAL_LATEST_UPDATED.apk" download="AKASH_SOCIAL_LATEST_UPDATED.apk" class="btn-secondary">
-            Mirror Link: Direct APK (build-outputs)
+        <a href="/AKASH_SOCIAL_SOURCE.zip" download="AKASH_SOCIAL_SOURCE.zip" class="btn-secondary" id="sourceZipLink">
+            <span>📦</span>
+            <span id="sourceZipLabel">Download Clean Source Code Archive (AKASH_SOCIAL_SOURCE.zip)</span>
         </a>
+
+        <a href="/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer" class="btn-secondary">
+            <span>🔍</span>
+            <span>View SHA256SUMS.txt Checksums</span>
+        </a>
+
+        <!-- Release Metadata & Integrity -->
+        <section class="checksum-card">
+            <h3 class="section-heading">Package Verification</h3>
+            <p class="compat-item-detail" style="margin-bottom: 8px;">
+                Package ID: <b>com.aistudio.starpulse.vbtk</b> • Version: <b>2.0 (Build 2)</b>
+            </p>
+            <div class="checksum-pre" id="checksumSummary">AKASH_SOCIAL_RELEASE.apk
+SHA-256: 24283c9e2be2320b45c51e360da232e6e8c7aea377a12b7933318a6e55dabe9b</div>
+        </section>
 
         <!-- Dynamic Compatibility Check -->
         <section class="compatibility-card" id="compatibilitySection" aria-live="polite">
@@ -660,26 +569,32 @@
 
         <!-- Install Instructions -->
         <div class="instructions">
-            <h3>⚡ Quick 3-Step Install:</h3>
+            <h3 class="section-heading">⚡ Quick 3-Step Install</h3>
             <ol>
-                <li>Tap <b>Download APK</b> above to fetch the package.</li>
-                <li>When the download finishes, tap the notification or open <b>Files &gt; Downloads</b>.</li>
-                <li>Tap <b>Install</b> (if prompted, toggle <i>Allow from this source</i> to ON).</li>
+                <li>Tap <b>Download Signed Release APK</b> above to save <code>AKASH_SOCIAL_RELEASE.apk</code> directly from the server.</li>
+                <li>Open the downloaded file from your notification shade or <b>Files &gt; Downloads</b>.</li>
+                <li>Tap <b>Install</b> (grant <i>Install unknown apps</i> for your browser/file manager if prompted).</li>
             </ol>
         </div>
 
         <div class="footer">
-            AKASH SOCIAL NAGOD • Developer: Akash (Nagod, Satna, MP)
+            AKASH SOCIAL NAGOD • Support: <a href="mailto:akashsocialappliction@gmail.com">akashsocialappliction@gmail.com</a><br>
+            Instagram: <a href="https://www.instagram.com/akash_social_application" target="_blank" rel="noopener noreferrer">@akash_social_application</a>
         </div>
     </div>
 
-    <!-- Interactive Script: Theme Toggle Switch & Download Progress Bar / Spinner Animation -->
     <script>
-        // 1. Theme Toggle Switch Implementation
+        const RELEASE_METADATA = {
+            apkSizeBytes: 30613045,
+            apkSha256: '24283c9e2be2320b45c51e360da232e6e8c7aea377a12b7933318a6e55dabe9b',
+            bundleSizeBytes: 29071142,
+            bundleSha256: '1f1feaf76dbe391c1b1a0ebe372686c3534888226833f7ea94a65039d171bd6d',
+            sourceSizeBytes: 8991872,
+            sourceSha256: '8f50608d89913af799c773bf28d9398904c3538167885dcb681452bb8c2a8987'
+        };
+
         const htmlElement = document.documentElement;
         const themeToggleBtn = document.getElementById('themeToggleBtn');
-
-        // Check stored theme preference or default to dark
         const savedTheme = localStorage.getItem('akash_social_theme') || 'dark';
         htmlElement.setAttribute('data-theme', savedTheme);
 
@@ -690,100 +605,45 @@
             localStorage.setItem('akash_social_theme', newTheme);
         });
 
-        // 2. Download Progress Bar & Spinner Animation Implementation
-        const downloadBtn = document.getElementById('downloadBtn');
-        const downloadSpinner = document.getElementById('downloadSpinner');
-        const downloadBtnIcon = document.getElementById('downloadBtnIcon');
-        const downloadBtnText = document.getElementById('downloadBtnText');
-        const progressContainer = document.getElementById('progressContainer');
-        const progressBarFill = document.getElementById('progressBarFill');
-        const progressPercentage = document.getElementById('progressPercentage');
-        const progressPhaseText = document.getElementById('progressPhaseText');
-        const progressStatusSubtext = document.getElementById('progressStatusSubtext');
+        function formatBytes(bytes) {
+            if (!bytes || bytes <= 0) return '';
+            if (bytes >= 1024 * 1024 * 1024) {
+                return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+            }
+            return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+        }
 
-        let isDownloading = false;
+        function applyReleaseMetadata() {
+            if (RELEASE_METADATA.apkSizeBytes > 0) {
+                const apkSizeText = formatBytes(RELEASE_METADATA.apkSizeBytes);
+                document.getElementById('apkSizeBadge').textContent = '✓ Signed Release APK (' + apkSizeText + ')';
+                document.getElementById('primaryApkLabel').textContent = 'Download Signed APK (' + apkSizeText + ')';
+            }
+            if (RELEASE_METADATA.bundleSizeBytes > 0) {
+                document.getElementById('apkBundleLabel').textContent =
+                    'Download APK + SHA-256 Bundle (' + formatBytes(RELEASE_METADATA.bundleSizeBytes) + ')';
+            }
+            if (RELEASE_METADATA.sourceSizeBytes > 0) {
+                document.getElementById('sourceZipLabel').textContent =
+                    'Download Clean Source ZIP (' + formatBytes(RELEASE_METADATA.sourceSizeBytes) + ')';
+            }
+            const lines = [];
+            if (RELEASE_METADATA.apkSha256) lines.push('AKASH_SOCIAL_RELEASE.apk\nSHA-256: ' + RELEASE_METADATA.apkSha256);
+            if (RELEASE_METADATA.bundleSha256) lines.push('AKASH_SOCIAL_APK_PACKAGE.zip\nSHA-256: ' + RELEASE_METADATA.bundleSha256);
+            if (RELEASE_METADATA.sourceSha256) lines.push('AKASH_SOCIAL_SOURCE.zip\nSHA-256: ' + RELEASE_METADATA.sourceSha256);
+            if (lines.length > 0) {
+                document.getElementById('checksumSummary').textContent = lines.join('\n\n');
+            }
+        }
+        applyReleaseMetadata();
 
-        downloadBtn.addEventListener('click', function() {
-            if (isDownloading) return;
-            isDownloading = true;
-
-            // UI: Show active spinner animation and processing state
-            downloadBtn.disabled = true;
-            downloadSpinner.style.display = 'inline-block';
-            downloadBtnIcon.style.display = 'none';
-            downloadBtnText.innerText = 'Preparing APK Package...';
-
-            progressContainer.style.display = 'block';
-            progressBarFill.style.width = '0%';
-            progressPercentage.innerText = '0%';
-
-            // Simulated progress stages representing network fetch & package preparation
-            let progress = 0;
-            const stages = [
-                { threshold: 25, phase: 'Connecting to Nagod release mirror...', sub: 'Locating AKASH_SOCIAL_NAGOD.apk (24.2 MB)' },
-                { threshold: 55, phase: 'Fetching APK package chunks...', sub: 'Streaming signed release binaries...' },
-                { threshold: 85, phase: 'Verifying package checksum...', sub: 'Validating SHA-256 certificate & permissions' },
-                { threshold: 100, phase: 'Download ready!', sub: 'Initiating browser download...' }
-            ];
-
-            const interval = setInterval(function() {
-                progress += Math.floor(Math.random() * 8) + 5;
-                if (progress > 100) progress = 100;
-
-                progressBarFill.style.width = progress + '%';
-                progressPercentage.innerText = progress + '%';
-
-                for (let i = 0; i < stages.length; i++) {
-                    if (progress <= stages[i].threshold || i === stages.length - 1) {
-                        progressPhaseText.innerText = stages[i].phase;
-                        progressStatusSubtext.innerText = stages[i].sub;
-                        break;
-                    }
-                }
-
-                if (progress >= 100) {
-                    clearInterval(interval);
-
-                    // Trigger direct file download
-                    const downloadLink = document.createElement('a');
-                    downloadLink.href = '/AKASH_SOCIAL_NAGOD.apk';
-                    downloadLink.download = 'AKASH_SOCIAL_NAGOD.apk';
-                    document.body.appendChild(downloadLink);
-                    downloadLink.click();
-                    document.body.removeChild(downloadLink);
-
-                    // Update UI to complete state
-                    setTimeout(function() {
-                        downloadSpinner.style.display = 'none';
-                        downloadBtnIcon.style.display = 'inline';
-                        downloadBtnIcon.innerText = '✓';
-                        downloadBtnText.innerText = 'APK Download Started!';
-                        downloadBtn.disabled = false;
-                        isDownloading = false;
-
-                        progressStatusSubtext.innerText = 'File saved to Downloads. Tap again if download did not begin.';
-                    }, 500);
-                }
-            }, 100);
-        });
-
-        // 3. Dynamic Device Compatibility Check Implementation
         const compatibilityList = document.getElementById('compatibilityList');
         const compatSummaryPill = document.getElementById('compatSummaryPill');
         const compatRecheckBtn = document.getElementById('compatRecheckBtn');
 
-        function formatBytes(bytes) {
-            if (bytes >= 1024 * 1024 * 1024) {
-                return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
-            }
-            return Math.round(bytes / (1024 * 1024)) + ' MB';
-        }
-
         async function detectOsRequirement() {
             const ua = navigator.userAgent || '';
             let platformName = (navigator.userAgentData && navigator.userAgentData.platform) || '';
-
-            // Android check
             const androidMatch = ua.match(/Android\s+([0-9]+(?:\.[0-9]+)?)/i);
             if (androidMatch || /Android/i.test(ua) || /Android/i.test(platformName)) {
                 if (androidMatch) {
@@ -830,24 +690,24 @@
                 label: 'Operating System (Android 7.0+)',
                 status: 'warn',
                 badge: 'Android Only',
-                detail: platformName + ' environment detected — download APK here and transfer to an Android 7.0+ phone to install.'
+                detail: platformName + ' detected — download the APK here and transfer to an Android 7.0+ phone to install.'
             };
         }
 
         async function detectStorageRequirement() {
-            const MIN_REQUIRED_BYTES = 100 * 1024 * 1024; // 100 MB (25 MB APK + install cache)
+            const minRequiredBytes = Math.max(100 * 1024 * 1024, (RELEASE_METADATA.apkSizeBytes || 35 * 1024 * 1024) * 3);
             if (navigator.storage && typeof navigator.storage.estimate === 'function') {
                 try {
                     const estimate = await navigator.storage.estimate();
                     if (typeof estimate.quota === 'number' && estimate.quota > 0) {
                         const available = Math.max(0, estimate.quota - (estimate.usage || 0));
                         const formattedAvail = formatBytes(available);
-                        if (available >= MIN_REQUIRED_BYTES) {
+                        if (available >= minRequiredBytes) {
                             return {
                                 label: 'Storage Space (100 MB+ Free)',
                                 status: 'pass',
                                 badge: 'Sufficient',
-                                detail: formattedAvail + ' browser-accessible quota available for downloading ~25 MB APK.'
+                                detail: formattedAvail + ' browser-accessible quota available for APK download & install.'
                             };
                         }
                         return {
@@ -858,10 +718,8 @@
                         };
                     }
                 } catch (_err) {
-                    // Fall through to fallback notice
                 }
             }
-
             return {
                 label: 'Storage Space (100 MB+ Free)',
                 status: 'warn',
@@ -873,7 +731,6 @@
         async function detectArchitectureRequirement() {
             const ua = navigator.userAgent || '';
             let detectedArch = '';
-
             if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function') {
                 try {
                     const hints = await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness']);
@@ -881,22 +738,14 @@
                         detectedArch = hints.architecture + (hints.bitness ? ' (' + hints.bitness + '-bit)' : '');
                     }
                 } catch (_err) {
-                    // Ignore hint failure
                 }
             }
-
             if (!detectedArch) {
-                if (/arm64|aarch64/i.test(ua)) {
-                    detectedArch = 'arm64-v8a';
-                } else if (/armv7|armeabi/i.test(ua)) {
-                    detectedArch = 'armeabi-v7a';
-                } else if (/x86_64|win64|x64|amd64/i.test(ua)) {
-                    detectedArch = 'x86_64';
-                } else if (/i686|x86/i.test(ua)) {
-                    detectedArch = 'x86';
-                }
+                if (/arm64|aarch64/i.test(ua)) detectedArch = 'arm64-v8a';
+                else if (/armv7|armeabi/i.test(ua)) detectedArch = 'armeabi-v7a';
+                else if (/x86_64|win64|x64|amd64/i.test(ua)) detectedArch = 'x86_64';
+                else if (/i686|x86/i.test(ua)) detectedArch = 'x86';
             }
-
             return {
                 label: 'CPU & ABI Support',
                 status: 'pass',
@@ -912,36 +761,28 @@
                     label: 'Network Connection',
                     status: 'fail',
                     badge: 'Offline',
-                    detail: 'No active internet connection — reconnect to Wi-Fi or mobile data to fetch the APK.'
+                    detail: 'No active internet connection — reconnect to Wi-Fi or mobile data to download the APK.'
                 };
             }
-
             const speedTag = conn && conn.effectiveType ? ' (' + conn.effectiveType.toUpperCase() + ')' : '';
             if (conn && conn.saveData) {
                 return {
                     label: 'Network Connection',
                     status: 'warn',
                     badge: 'Data Saver',
-                    detail: 'Online' + speedTag + ' with Data Saver enabled — ~25 MB APK download may use cellular data.'
+                    detail: 'Online' + speedTag + ' with Data Saver enabled — download uses mobile/Wi-Fi data.'
                 };
             }
-
             return {
                 label: 'Network Connection',
                 status: 'pass',
                 badge: 'Online',
-                detail: 'Online' + speedTag + ' — ready for direct ~25 MB APK download.'
+                detail: 'Online' + speedTag + ' — ready for direct signed release download.'
             };
         }
 
         function renderCompatibilityItems(items) {
-            const statusGlyph = {
-                pass: '✓',
-                warn: '!',
-                fail: '✕',
-                checking: '•'
-            };
-
+            const statusGlyph = { pass: '✓', warn: '!', fail: '✕', checking: '•' };
             compatibilityList.textContent = '';
 
             items.forEach(function(item) {
@@ -977,17 +818,13 @@
                 body.appendChild(detail);
                 li.appendChild(dot);
                 li.appendChild(body);
-
                 compatibilityList.appendChild(li);
             });
 
             const hasFail = items.some(function(i) { return i.status === 'fail'; });
             const hasWarn = items.some(function(i) { return i.status === 'warn'; });
-
             compatSummaryPill.className = 'compat-summary-pill ' + (hasFail ? 'fail' : (hasWarn ? 'warn' : 'pass'));
-            compatSummaryPill.textContent = hasFail
-                ? 'Action Needed'
-                : (hasWarn ? 'Review Notes' : 'All Checks Passed');
+            compatSummaryPill.textContent = hasFail ? 'Action Needed' : (hasWarn ? 'Review Notes' : 'All Checks Passed');
         }
 
         async function runCompatibilityCheck() {

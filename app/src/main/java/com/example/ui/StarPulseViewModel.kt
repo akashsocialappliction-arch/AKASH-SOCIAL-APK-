@@ -6,7 +6,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.net.Uri
 import com.example.data.StarPulseRepository
+import com.example.media.MediaCapabilitiesHelper
 import com.example.model.*
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -159,6 +161,7 @@ class StarPulseViewModel(
 
     val sponsoredAdsRepository = com.example.ads.SponsoredAdsRepository(application)
     val ownerAdsAuthState = sponsoredAdsRepository.ownerAuthState
+    val isOwnerPasswordConfigured: StateFlow<Boolean> = repository.isOwnerPasswordConfigured
     val adminAdCampaigns = sponsoredAdsRepository.adminCampaigns
     val isLoadingAdCampaigns = sponsoredAdsRepository.isLoadingCampaigns
     val adAnalyticsReport = sponsoredAdsRepository.analyticsReport
@@ -225,6 +228,25 @@ class StarPulseViewModel(
     val socialNotes = repository.socialNotes
     val stories = repository.stories
 
+    // Feedback, AI Assistant Triage & Privacy-First Owner AI Review
+    val feedbackItems = repository.feedbackItems
+    val ownerFeedbackItems = repository.ownerFeedbackItems
+    val aiActivityEntries = repository.aiActivityEntries
+    val aiReviewAuditLogs = repository.aiReviewAuditLogs
+    val aiReviewPrivacyBoundary = repository.aiReviewPrivacyBoundary
+
+    private val _isSubmittingFeedback = MutableStateFlow(false)
+    val isSubmittingFeedback: StateFlow<Boolean> = _isSubmittingFeedback.asStateFlow()
+
+    private val _feedbackError = MutableStateFlow<String?>(null)
+    val feedbackError: StateFlow<String?> = _feedbackError.asStateFlow()
+
+    private val _hardwareMediaCapabilities = MutableStateFlow(MediaCapabilitiesHelper.probeDeviceVideoCapabilities())
+    val hardwareMediaCapabilities: StateFlow<HardwareMediaCapabilities> = _hardwareMediaCapabilities.asStateFlow()
+
+    private val _isTourPermanentlyDismissed = MutableStateFlow(repository.isTourPermanentlyDismissed())
+    val isTourPermanentlyDismissed: StateFlow<Boolean> = _isTourPermanentlyDismissed.asStateFlow()
+
     private val _isStoryStudioOpen = MutableStateFlow(false)
     val isStoryStudioOpen: StateFlow<Boolean> = _isStoryStudioOpen.asStateFlow()
 
@@ -269,6 +291,16 @@ class StarPulseViewModel(
 
     private val _activeDetailPostId = MutableStateFlow<String?>(null)
     val activeDetailPostId: StateFlow<String?> = _activeDetailPostId.asStateFlow()
+
+    private val _discoverWebInsight = MutableStateFlow(DiscoverWebInsight())
+    val discoverWebInsight: StateFlow<DiscoverWebInsight> = _discoverWebInsight.asStateFlow()
+
+    private val _creatorAssistState = MutableStateFlow(CreatorSearchAssistResult())
+    val creatorAssistState: StateFlow<CreatorSearchAssistResult> = _creatorAssistState.asStateFlow()
+
+    private val discoverInsightCache = mutableMapOf<String, DiscoverWebInsight>()
+    private var discoverInsightJob: Job? = null
+    private var creatorAssistJob: Job? = null
 
     init {
         // User Privacy Isolation for AKASH AI Conversations (Prompt 11)
@@ -388,6 +420,7 @@ class StarPulseViewModel(
 
     fun openAdminUpdateCenter() {
         _isViewingAdminUpdateCenter.value = true
+        refreshOwnerSecurityState()
     }
 
     fun closeAdminUpdateCenter() {
@@ -439,7 +472,8 @@ class StarPulseViewModel(
         thumbnailUri: String? = null,
         videoCropAspect: String? = null,
         trimStartMs: Long = 0L,
-        trimEndMs: Long = 0L
+        trimEndMs: Long = 0L,
+        privacy: PostPrivacy = PostPrivacy.PUBLIC
     ) {
         val audio = _selectedAudioForPost.value
         val activeImported = videoRepository.importedVideo.value
@@ -464,7 +498,8 @@ class StarPulseViewModel(
             thumbnailUri = finalThumbUri,
             videoCropAspect = finalCrop,
             trimStartMs = finalTrimStart,
-            trimEndMs = finalTrimEnd
+            trimEndMs = finalTrimEnd,
+            privacy = privacy
         )
         _selectedAudioForPost.value = null
         videoRepository.clearImportedVideo()
@@ -478,7 +513,8 @@ class StarPulseViewModel(
         mentions: List<String>,
         mediaRes: Int? = null,
         durationSeconds: Int = 0,
-        mediaUri: String? = null
+        mediaUri: String? = null,
+        privacy: PostPrivacy = PostPrivacy.PUBLIC
     ) {
         val audio = _selectedAudioForPost.value
         val activeImported = videoRepository.importedVideo.value
@@ -491,6 +527,7 @@ class StarPulseViewModel(
             mentions = mentions,
             mediaUri = mediaUri ?: activeImported?.remoteMediaUrl ?: activeImported?.localUri,
             audioTrack = audio,
+            privacy = privacy,
             savedAtText = "Saved Just Now"
         )
         repository.saveDraft(draft)
@@ -535,11 +572,46 @@ class StarPulseViewModel(
     fun retryFailedMessage(partnerId: String, messageId: String) =
         repository.retryFailedMessage(partnerId, messageId)
 
-    fun createGroupChat(name: String, description: String = "", iconEmoji: String = "👥", memberIds: List<String> = emptyList()) =
-        repository.createGroupChat(name, description, iconEmoji, memberIds)
+    fun createGroupChat(
+        name: String,
+        description: String = "",
+        iconEmoji: String = "👥",
+        memberIds: List<String> = emptyList(),
+        avatarUrl: String? = null
+    ) = repository.createGroupChat(name, description, iconEmoji, memberIds, avatarUrl)
 
-    fun sendGroupMessage(groupId: String, text: String) =
-        repository.sendGroupMessage(groupId, text)
+    fun updateGroupChatDetails(groupId: String, name: String? = null, avatarUrl: String? = null) =
+        repository.updateGroupChatDetails(groupId, name, avatarUrl)
+
+    fun sendGroupMessage(
+        groupId: String,
+        text: String,
+        mediaUrl: String? = null,
+        mediaType: String? = null,
+        sharedPostId: String? = null
+    ) = repository.sendGroupMessage(groupId, text, mediaUrl, mediaType, sharedPostId)
+
+    suspend fun uploadPickedMedia(uri: Uri, kind: String = "chat"): Result<Pair<String, String>> {
+        return videoRepository.uploadUriMedia(uri, currentUser.value.id, kind)
+    }
+
+    fun sharePostToFriend(friendId: String, postId: String, note: String = "") {
+        val defaultNote = if (note.isNotBlank()) note else "Shared a post on AKASH SOCIAL"
+        repository.sendMessage(friendId, text = defaultNote, sharedPostId = postId)
+        repository.sharePost(postId)
+    }
+
+    fun sharePostToGroup(groupId: String, postId: String, note: String = "") {
+        val defaultNote = if (note.isNotBlank()) note else "Shared a post on AKASH SOCIAL"
+        repository.sendGroupMessage(groupId, text = defaultNote, sharedPostId = postId)
+        repository.sharePost(postId)
+    }
+
+    fun isCloseFriend(userId: String): Boolean = repository.isCloseFriend(userId)
+
+    fun toggleCloseFriend(userId: String): Result<Boolean> = repository.toggleCloseFriend(userId)
+
+    fun canViewerSeePost(post: Post): Boolean = repository.canViewerSeePost(currentUser.value.id, post)
 
     fun addGroupMember(groupId: String, targetUserId: String) =
         repository.addGroupMember(groupId, targetUserId)
@@ -582,17 +654,184 @@ class StarPulseViewModel(
     fun toggleLiveChatMute(streamId: String) = repository.toggleLiveChatMute(streamId)
 
     // Moderator & Owner Dashboard Controls & Security
+    fun refreshOwnerSecurityState() {
+        repository.isOwnerPasswordConfigured()
+        if (!repository.isOwnerAccount()) return
+        viewModelScope.launch {
+            sponsoredAdsRepository.refreshOwnerAuthStatus()
+        }
+    }
+
+    fun setupOwnerControlPassword(
+        newPassword: String,
+        confirmPassword: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        if (!repository.isOwnerAccount()) {
+            onResult(Result.failure(SecurityException("Only the verified Owner account can set the Owner password.")))
+            return
+        }
+        val clean = newPassword.trim()
+        val cleanConfirm = confirmPassword.trim()
+        if (clean.length < 6) {
+            onResult(Result.failure(IllegalArgumentException("Password must be at least 6 characters.")))
+            return
+        }
+        if (clean != cleanConfirm) {
+            onResult(Result.failure(IllegalArgumentException("Passwords do not match.")))
+            return
+        }
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            val statusRes = sponsoredAdsRepository.refreshOwnerAuthStatus()
+            val status = statusRes.getOrNull()
+            if (status != null && status.isConfigured) {
+                onResult(Result.failure(IllegalStateException("An Owner password is already configured on the server. Unlock with your password or use Authorized Recovery.")))
+                return@launch
+            }
+            if (status != null) {
+                val setupRes = sponsoredAdsRepository.setupOwnerPasskey(uid, clean, cleanConfirm)
+                if (setupRes.isFailure) {
+                    onResult(Result.failure(setupRes.exceptionOrNull() ?: IllegalStateException("Owner setup failed.")))
+                    return@launch
+                }
+                repository.clearLocalOwnerPasswordAfterVerifiedRecovery()
+                repository.setOwnerAuthToken(sponsoredAdsRepository.getOwnerAuthToken(), clean)
+                sponsoredAdsRepository.refreshAdminCampaigns(uid)
+                repository.refreshOwnerFeedbackFromBackend()
+                repository.fetchOwnerAiActivityReview()
+                onResult(Result.success(Unit))
+            } else {
+                // Backend unreachable: fall back to strict local PBKDF2 first-time setup only if unset locally
+                val localRes = repository.setupOwnerControlPassword(clean, cleanConfirm)
+                onResult(localRes)
+            }
+        }
+    }
+
+    fun unlockOwnerControlPanel(
+        passcode: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        if (!repository.isOwnerAccount()) {
+            onResult(Result.failure(SecurityException("Access Denied: Verified Owner account required.")))
+            return
+        }
+        val clean = passcode.trim()
+        if (clean.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("Enter your Owner Control Panel password.")))
+            return
+        }
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            val loginRes = sponsoredAdsRepository.loginOwnerPasskey(uid, clean)
+            val backendReachable = sponsoredAdsRepository.ownerAuthState.value.backendReachable
+            if (loginRes.isSuccess) {
+                repository.setOwnerAuthToken(sponsoredAdsRepository.getOwnerAuthToken(), clean)
+                sponsoredAdsRepository.refreshAdminCampaigns(uid)
+                repository.refreshOwnerFeedbackFromBackend()
+                repository.fetchOwnerAiActivityReview()
+                onResult(Result.success(Unit))
+            } else if (backendReachable) {
+                onResult(Result.failure(loginRes.exceptionOrNull() ?: IllegalStateException("Incorrect Owner password.")))
+            } else {
+                val ok = repository.authenticateModerator(clean)
+                if (ok) {
+                    onResult(Result.success(Unit))
+                } else {
+                    onResult(Result.failure(IllegalStateException("Incorrect Owner password.")))
+                }
+            }
+        }
+    }
+
+    fun resetOwnerControlPassword(
+        recoverySecret: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        if (!repository.isOwnerAccount()) {
+            onResult(Result.failure(SecurityException("Only the verified Owner account can perform password recovery.")))
+            return
+        }
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            val resetRes = sponsoredAdsRepository.resetOwnerPasskey(uid, recoverySecret.trim())
+            if (resetRes.isSuccess) {
+                repository.clearLocalOwnerPasswordAfterVerifiedRecovery()
+                sponsoredAdsRepository.refreshOwnerAuthStatus()
+                onResult(Result.success(Unit))
+            } else {
+                onResult(Result.failure(resetRes.exceptionOrNull() ?: IllegalStateException("Owner recovery authorization failed.")))
+            }
+        }
+    }
+
+    fun changeOwnerControlPassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        if (!repository.isOwnerAccount()) {
+            onResult(Result.failure(SecurityException("Only the verified Owner account can change this password.")))
+            return
+        }
+        val cleanCur = currentPassword.trim()
+        val cleanNew = newPassword.trim()
+        val cleanConfirm = confirmPassword.trim()
+        if (cleanNew.length < 6) {
+            onResult(Result.failure(IllegalArgumentException("New password must be at least 6 characters.")))
+            return
+        }
+        if (cleanNew != cleanConfirm) {
+            onResult(Result.failure(IllegalArgumentException("New passwords do not match.")))
+            return
+        }
+        if (cleanNew == cleanCur) {
+            onResult(Result.failure(IllegalArgumentException("New password must differ from current password.")))
+            return
+        }
+        val uid = currentUser.value.id
+        viewModelScope.launch {
+            val status = sponsoredAdsRepository.refreshOwnerAuthStatus().getOrNull()
+            if (status != null && status.isConfigured) {
+                if (sponsoredAdsRepository.getOwnerAuthToken().isNullOrBlank()) {
+                    val loginAttempt = sponsoredAdsRepository.loginOwnerPasskey(uid, cleanCur)
+                    if (loginAttempt.isFailure) {
+                        onResult(Result.failure(loginAttempt.exceptionOrNull() ?: IllegalArgumentException("Current Owner password is incorrect.")))
+                        return@launch
+                    }
+                }
+                val chRes = sponsoredAdsRepository.changeOwnerPasskey(uid, cleanCur, cleanNew, cleanConfirm)
+                if (chRes.isSuccess) {
+                    repository.setOwnerAuthToken(sponsoredAdsRepository.getOwnerAuthToken(), cleanNew)
+                    onResult(Result.success(Unit))
+                } else {
+                    onResult(Result.failure(chRes.exceptionOrNull() ?: IllegalStateException("Failed to change Owner password.")))
+                }
+            } else {
+                val localRes = repository.changeOwnerControlPassword(cleanCur, cleanNew, cleanConfirm)
+                onResult(localRes)
+            }
+        }
+    }
+
     fun authenticateModerator(passcode: String): Boolean {
         val ok = repository.authenticateModerator(passcode)
-        if (ok && repository.isOwnerAccount()) {
+        if (repository.isOwnerAccount() && passcode.isNotBlank()) {
             viewModelScope.launch {
                 val statusRes = sponsoredAdsRepository.refreshOwnerAuthStatus().getOrNull()
-                if (statusRes?.requiresSetup == true) {
+                val authRes = if (statusRes?.requiresSetup == true) {
                     sponsoredAdsRepository.setupOwnerPasskey(currentUser.value.id, passcode)
                 } else {
                     sponsoredAdsRepository.loginOwnerPasskey(currentUser.value.id, passcode)
                 }
-                sponsoredAdsRepository.refreshAdminCampaigns(currentUser.value.id)
+                if (authRes.isSuccess) {
+                    repository.setOwnerAuthToken(sponsoredAdsRepository.getOwnerAuthToken(), passcode)
+                    sponsoredAdsRepository.refreshAdminCampaigns(currentUser.value.id)
+                    repository.refreshOwnerFeedbackFromBackend()
+                    repository.fetchOwnerAiActivityReview()
+                }
             }
         }
         return ok
@@ -600,6 +839,7 @@ class StarPulseViewModel(
 
     fun lockModeratorSession() {
         repository.lockModeratorSession()
+        repository.setOwnerAuthToken(null)
         sponsoredAdsRepository.lockOwnerSession()
     }
     fun updateUserStats(
@@ -885,10 +1125,13 @@ class StarPulseViewModel(
         _isAiThinking.value = true
 
         viewModelScope.launch {
+            val me = repository.currentUser.value
             val result = geminiService.askAssistant(
                 userMessage = q,
                 history = historyToSend,
-                useGrounding = _isGroundingEnabled.value
+                useGrounding = _isGroundingEnabled.value,
+                userId = me.id,
+                username = me.displayUsername
             )
             _isAiThinking.value = false
             val aiMsg = AiChatMessage(
@@ -905,6 +1148,14 @@ class StarPulseViewModel(
             )
             _aiChatMessages.value = _aiChatMessages.value + aiMsg
             userAiChatMap[repository.currentUser.value.id] = _aiChatMessages.value
+            if (!result.isError) {
+                repository.logAiActivityToBackend(
+                    source = "AI_CHAT",
+                    promptText = q,
+                    responseText = result.text,
+                    isGrounded = result.isGrounded
+                )
+            }
         }
     }
 
@@ -1069,8 +1320,8 @@ class StarPulseViewModel(
         repository.clearUpdateCheckResult()
     }
 
-    fun updateOwnerReleaseManifest(newManifest: UpdateManifest): Result<Unit> {
-        return repository.updateOwnerReleaseManifest(newManifest)
+    fun updateOwnerReleaseManifest(newManifest: UpdateManifest, markPublished: Boolean = true): Result<Unit> {
+        return repository.updateOwnerReleaseManifest(newManifest, markPublished)
     }
 
     // --- Community Pop-ups Actions (Section 8) ---
@@ -1108,7 +1359,7 @@ class StarPulseViewModel(
         val result = repository.registerWithUsernameAndPassword(username, password, selectedCategories)
         if (result.isSuccess) {
             _isOnboardingActive.value = false
-            if (!repository.hasCompletedTour()) {
+            if (!repository.hasCompletedTour() && !repository.isTourPermanentlyDismissed()) {
                 _isFirstTimeTourVisible.value = true
             }
         }
@@ -1119,8 +1370,12 @@ class StarPulseViewModel(
         _isFirstTimeTourVisible.value = true
     }
 
-    fun dismissFirstTimeTour() {
+    fun dismissFirstTimeTour(dontShowAgain: Boolean = false) {
         repository.setTourCompleted(true)
+        if (dontShowAgain) {
+            repository.setTourPermanentlyDismissed(true)
+            _isTourPermanentlyDismissed.value = true
+        }
         _isFirstTimeTourVisible.value = false
     }
 
@@ -1178,11 +1433,14 @@ class StarPulseViewModel(
         }
     }
 
-    // --- Search & Explore Actions (Prompt 7) ---
+    // --- Search & Explore Actions (Prompt 7 + Google Search Grounding) ---
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
-        if (query.isBlank()) {
+        discoverInsightJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
             _searchResults.value = SearchResults(query = "")
+            _discoverWebInsight.value = DiscoverWebInsight()
             _isSearching.value = false
             return
         }
@@ -1191,11 +1449,110 @@ class StarPulseViewModel(
         val results = repository.searchAll(query)
         _searchResults.value = results
         _isSearching.value = false
+
+        if (trimmed.length < 2) {
+            _discoverWebInsight.value = DiscoverWebInsight()
+            return
+        }
+
+        val cacheKey = trimmed.lowercase()
+        val cached = discoverInsightCache[cacheKey]
+        if (cached != null) {
+            _discoverWebInsight.value = cached
+            return
+        }
+
+        _discoverWebInsight.value = DiscoverWebInsight(query = trimmed, isLoading = true)
+        discoverInsightJob = viewModelScope.launch {
+            delay(550)
+            val me = repository.currentUser.value
+            val insight = geminiService.fetchDiscoverWebInsight(
+                query = trimmed,
+                userId = me.id,
+                username = me.displayUsername
+            )
+            if (insight.summary.isNotBlank()) {
+                discoverInsightCache[cacheKey] = insight
+            }
+            if (_searchQuery.value.trim().equals(trimmed, ignoreCase = true)) {
+                _discoverWebInsight.value = insight
+            }
+        }
+    }
+
+    fun retryDiscoverWebInsight(query: String = _searchQuery.value) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        discoverInsightCache.remove(trimmed.lowercase())
+        discoverInsightJob?.cancel()
+        _discoverWebInsight.value = DiscoverWebInsight(query = trimmed, isLoading = true)
+        discoverInsightJob = viewModelScope.launch {
+            val me = repository.currentUser.value
+            val insight = geminiService.fetchDiscoverWebInsight(
+                query = trimmed,
+                userId = me.id,
+                username = me.displayUsername
+            )
+            if (insight.summary.isNotBlank()) {
+                discoverInsightCache[trimmed.lowercase()] = insight
+            }
+            if (_searchQuery.value.trim().equals(trimmed, ignoreCase = true)) {
+                _discoverWebInsight.value = insight
+            }
+        }
+    }
+
+    fun openAiWithQuery(query: String) {
+        val clean = query.trim()
+        _isAiHelpOpen.value = true
+        if (clean.isNotEmpty() && !_isAiThinking.value) {
+            sendAiQuestion(clean)
+        }
+    }
+
+    fun runCreatorSearchAssist(
+        mode: CreatorAssistMode,
+        topic: String,
+        draftCaption: String = "",
+        postType: String = "POST"
+    ) {
+        val cleanTopic = topic.trim().ifBlank { draftCaption.trim() }
+        if (cleanTopic.isBlank()) {
+            _creatorAssistState.value = CreatorSearchAssistResult(
+                mode = mode,
+                errorMessage = "Write a topic or a few words in your caption first."
+            )
+            return
+        }
+        creatorAssistJob?.cancel()
+        _creatorAssistState.value = CreatorSearchAssistResult(
+            mode = mode,
+            isLoading = true
+        )
+        creatorAssistJob = viewModelScope.launch {
+            val me = repository.currentUser.value
+            val res = geminiService.fetchCreatorSearchAssist(
+                mode = mode,
+                topic = cleanTopic,
+                draftCaption = draftCaption,
+                postType = postType,
+                userId = me.id,
+                username = me.displayUsername
+            )
+            _creatorAssistState.value = res
+        }
+    }
+
+    fun clearCreatorSearchAssist() {
+        creatorAssistJob?.cancel()
+        _creatorAssistState.value = CreatorSearchAssistResult()
     }
 
     fun clearSearch() {
+        discoverInsightJob?.cancel()
         _searchQuery.value = ""
         _searchResults.value = SearchResults(query = "")
+        _discoverWebInsight.value = DiscoverWebInsight()
         _isSearching.value = false
     }
 
@@ -1208,7 +1565,12 @@ class StarPulseViewModel(
     }
 
     fun openPostDetail(postId: String) {
-        _activeDetailPostId.value = postId
+        val visible = repository.getPostByIdVisible(postId)
+        if (visible != null) {
+            _activeDetailPostId.value = postId
+        } else {
+            _reportErrorMessage.value = "This post is restricted to Friends or Close Friends, or no longer available."
+        }
     }
 
     fun closePostDetail() {
@@ -1225,6 +1587,64 @@ class StarPulseViewModel(
 
     fun getCreatorsForSelectedCategory(): List<User> {
         return repository.getCreatorsForCategory(_selectedExploreCategory.value)
+    }
+
+    // --- Feedback, AI Assistant Triage & Privacy-First Owner AI Review ---
+    fun submitFeedback(
+        category: String,
+        title: String,
+        message: String,
+        onResult: (Result<FeedbackItem>) -> Unit = {}
+    ) {
+        if (_isSubmittingFeedback.value) return
+        _feedbackError.value = null
+        _isSubmittingFeedback.value = true
+        viewModelScope.launch {
+            val res = repository.submitFeedbackToBackend(category, title, message)
+            _isSubmittingFeedback.value = false
+            if (res.isFailure) {
+                _feedbackError.value = res.exceptionOrNull()?.message ?: "Failed to submit feedback."
+            }
+            onResult(res)
+        }
+    }
+
+    fun clearFeedbackError() {
+        _feedbackError.value = null
+    }
+
+    fun refreshMyFeedback() {
+        viewModelScope.launch {
+            repository.refreshMyFeedbackFromBackend()
+        }
+    }
+
+    fun refreshOwnerFeedback() {
+        viewModelScope.launch {
+            repository.refreshOwnerFeedbackFromBackend()
+        }
+    }
+
+    fun updateOwnerFeedbackStatus(
+        feedbackId: String,
+        status: FeedbackStatus,
+        ownerReply: String,
+        onResult: (Result<FeedbackItem>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.updateOwnerFeedbackStatus(feedbackId, status, ownerReply)
+            onResult(res)
+        }
+    }
+
+    fun loadOwnerAiActivityReview(
+        filterUserId: String = "",
+        onResult: (Result<List<AiActivityEntry>>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.fetchOwnerAiActivityReview(filterUserId)
+            onResult(res)
+        }
     }
 
     // --- Sponsored Ads Owner & User Flows ---
@@ -1245,7 +1665,10 @@ class StarPulseViewModel(
                 sponsoredAdsRepository.loginOwnerPasskey(uid, passkey)
             }
             if (res.isSuccess) {
+                repository.setOwnerAuthToken(sponsoredAdsRepository.getOwnerAuthToken(), passkey)
                 sponsoredAdsRepository.refreshAdminCampaigns(uid)
+                repository.refreshOwnerFeedbackFromBackend()
+                repository.fetchOwnerAiActivityReview()
             }
         }
     }

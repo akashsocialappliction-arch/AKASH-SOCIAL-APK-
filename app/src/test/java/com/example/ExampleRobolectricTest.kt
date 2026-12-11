@@ -194,11 +194,29 @@ class ExampleRobolectricTest {
   @Test
   fun `update checker verifies manifest version and returns appropriate result`() {
     val repo = StarPulseRepository()
+    val freshStartup = repo.checkForUpdates(manualCheck = false)
+    assertTrue(freshStartup is com.example.model.UpdateCheckResult.Latest)
+    assertNull(repo.updateCheckResult.value)
+
+    val freshManual = repo.checkForUpdates(manualCheck = true)
+    assertTrue(freshManual is com.example.model.UpdateCheckResult.Latest)
+
+    val pubRes = repo.updateOwnerReleaseManifest(
+      com.example.model.UpdateManifest(
+        latestVersionName = "2.1.0",
+        latestVersionCode = 3,
+        minSupportedVersionCode = 2,
+        isMandatory = false,
+        updateEnabled = true,
+        hasPublishedUpdate = true
+      )
+    )
+    assertTrue(pubRes.isSuccess)
+
     val checkResult = repo.checkForUpdates(manualCheck = true)
-    // Manifest has latestVersionCode = 2 while installed baseline is 1
     assertTrue(checkResult is com.example.model.UpdateCheckResult.Available)
     val available = checkResult as com.example.model.UpdateCheckResult.Available
-    assertTrue(available.manifest.latestVersionCode > 1)
+    assertTrue(available.manifest.latestVersionCode > 2)
     assertNotNull(available.manifest.apkDownloadUrl)
   }
 
@@ -302,6 +320,16 @@ class ExampleRobolectricTest {
   @Test
   fun `update checker respects cooldown on later and enforces mandatory updates`() {
     val repo = StarPulseRepository()
+    repo.updateOwnerReleaseManifest(
+      com.example.model.UpdateManifest(
+        latestVersionName = "2.1.0",
+        latestVersionCode = 3,
+        minSupportedVersionCode = 2,
+        isMandatory = false,
+        updateEnabled = true,
+        hasPublishedUpdate = true
+      )
+    )
     val manualRes = repo.checkForUpdates(manualCheck = true)
     assertTrue(manualRes is com.example.model.UpdateCheckResult.Available)
 

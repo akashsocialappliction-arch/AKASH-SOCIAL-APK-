@@ -38,13 +38,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.GroupChat
 import com.example.model.Post
 import com.example.model.PostType
 import com.example.model.User
 import com.example.ui.theme.*
 
-const val OFFICIAL_APK_DOWNLOAD_URL = "https://akash-social-nagod.app/download/akash_social_nagod_v1.0.0.apk"
-const val OFFICIAL_APP_INVITE_URL = "https://akash-social-nagod.app/join"
+const val OFFICIAL_APK_DOWNLOAD_URL = "https://ais-pre-nbduqyjp2ctwlyv7a2wxcb-764182476745.asia-southeast1.run.app/AKASH_SOCIAL_RELEASE.apk"
+const val OFFICIAL_APP_INVITE_URL = "https://ais-pre-nbduqyjp2ctwlyv7a2wxcb-764182476745.asia-southeast1.run.app/"
 
 /**
  * Premium App Download & Friends Invite Card.
@@ -58,12 +59,7 @@ fun AppDownloadCard(
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
-    val coroutineScope = rememberCoroutineScope()
     var copiedToClipboard by remember { mutableStateOf(false) }
-    var isDownloading by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableFloatStateOf(0f) }
-    var downloadPhaseText by remember { mutableStateOf("") }
-    var downloadSimulated by remember { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -126,7 +122,7 @@ fun AppDownloadCard(
                             VerifiedBadge(size = 14.dp)
                         }
                         Text(
-                            text = "Official Android Release • v1.0.0-PRO",
+                            text = "Official Android Release • v2.0 (Build 2)",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.primary
@@ -258,35 +254,11 @@ fun AppDownloadCard(
                     )
                 }
 
-                // Download Direct Action Button with Spinner Animation
+                // Open Official Signed APK Download Page
                 FilledTonalButton(
                     onClick = {
-                        if (!isDownloading) {
-                            isDownloading = true
-                            downloadSimulated = false
-                            downloadProgress = 0f
-                            downloadPhaseText = "Connecting to release server..."
-                            coroutineScope.launch {
-                                val steps = listOf(
-                                    0.25f to "Connecting to Nagod release mirror...",
-                                    0.55f to "Fetching AKASH_SOCIAL_NAGOD.apk (24.2 MB)...",
-                                    0.80f to "Verifying SHA-256 certificate & permissions...",
-                                    0.95f to "Finalizing installation package...",
-                                    1.00f to "Download complete!"
-                                )
-                                for ((prog, phase) in steps) {
-                                    kotlinx.coroutines.delay(260)
-                                    downloadProgress = prog
-                                    downloadPhaseText = phase
-                                }
-                                kotlinx.coroutines.delay(180)
-                                isDownloading = false
-                                downloadSimulated = true
-                                Toast.makeText(context, "AKASH SOCIAL NAGOD APK v1.0.0 is ready for install!", Toast.LENGTH_SHORT).show()
-                            }
-                        }
+                        openApkDownloadInBrowser(context, OFFICIAL_APK_DOWNLOAD_URL)
                     },
-                    enabled = !isDownloading,
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
@@ -298,99 +270,19 @@ fun AppDownloadCard(
                         .height(40.dp)
                         .testTag("download_card_download_button")
                 ) {
-                    if (isDownloading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "${(downloadProgress * 100).toInt()}%",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (downloadSimulated) Icons.Filled.CheckCircle else Icons.Filled.Download,
-                            contentDescription = "Download APK",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (downloadSimulated) "Ready" else "Download",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            // Visual Progress Bar & Phase Status Animation
-            AnimatedVisibility(visible = isDownloading) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = downloadPhaseText,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "${(downloadProgress * 100).toInt()}%",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(5.dp))
-                    LinearProgressIndicator(
-                        progress = { downloadProgress },
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp))
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = "Download APK",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(15.dp)
                     )
-                }
-            }
-
-            AnimatedVisibility(visible = downloadSimulated) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = FriendEmerald.copy(alpha = 0.12f),
-                    border = androidx.compose.foundation.BorderStroke(0.75.dp, FriendEmerald.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            tint = FriendEmerald,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "APK Download Ready! You can install or share with friends.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Download",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -460,13 +352,16 @@ fun shareAppInvite(context: Context) {
 fun ShareMediaBottomSheet(
     post: Post,
     friends: List<User>,
+    groups: List<GroupChat> = emptyList(),
     onSendDirectMessage: (partnerId: String, postId: String) -> Unit,
+    onSendGroupMessage: (groupId: String, postId: String) -> Unit = { _, _ -> },
     onNativeShareComplete: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     var sentUsers by remember { mutableStateOf(setOf<String>()) }
+    var sentGroups by remember { mutableStateOf(setOf<String>()) }
     var linkCopied by remember { mutableStateOf(false) }
 
     val postTypeLabel = when (post.type) {
@@ -623,6 +518,73 @@ fun ShareMediaBottomSheet(
                                 } else {
                                     Text("Send", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (groups.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Send to Group Chats",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp)
+                ) {
+                    items(groups, key = { it.id }) { group ->
+                        val isGroupSent = sentGroups.contains(group.id)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.width(74.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = group.iconEmoji, fontSize = 20.sp)
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = group.name,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Button(
+                                onClick = {
+                                    if (!isGroupSent) {
+                                        onSendGroupMessage(group.id, post.id)
+                                        sentGroups = sentGroups + group.id
+                                        Toast.makeText(context, "Sent to ${group.name}!", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isGroupSent) FriendEmerald else StarPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .testTag("send_post_to_group_${group.id}")
+                            ) {
+                                Text(
+                                    text = if (isGroupSent) "Sent" else "Send",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
                             }
                         }
                     }

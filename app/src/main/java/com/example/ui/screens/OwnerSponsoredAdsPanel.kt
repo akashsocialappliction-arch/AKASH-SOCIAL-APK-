@@ -125,11 +125,27 @@ fun OwnerSponsoredAdsPanel(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 16.sp
                     )
+                    var adsPasskeyVisible by remember { mutableStateOf(false) }
                     OutlinedTextField(
                         value = passkeyInput,
                         onValueChange = { passkeyInput = it },
-                        placeholder = { Text("Enter Owner Passkey") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        placeholder = { Text("Enter Owner Password") },
+                        visualTransformation = if (adsPasskeyVisible) {
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { adsPasskeyVisible = !adsPasskeyVisible },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    imageVector = if (adsPasskeyVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (adsPasskeyVisible) "Hide password" else "Show password"
+                                )
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -141,17 +157,17 @@ fun OwnerSponsoredAdsPanel(
                     }
                     Button(
                         onClick = { onSetupOrLoginOwner(passkeyInput, authState.requiresSetup) },
-                        enabled = passkeyInput.trim().length >= 4 && !authState.isLoading,
+                        enabled = passkeyInput.trim().length >= 6 && !authState.isLoading,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .height(48.dp)
                             .testTag("owner_ads_auth_submit_button"),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         if (authState.isLoading) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                         } else {
-                            Text(if (authState.requiresSetup) "Set Passkey & Unlock Ads Manager" else "Verify & Open Ads Manager")
+                            Text(if (authState.requiresSetup) "Set Password & Unlock Ads Manager" else "Verify & Open Ads Manager")
                         }
                     }
                 }

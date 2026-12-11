@@ -706,11 +706,11 @@ fun LoginScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Footer / Security note
+            // Footer / Security & Privacy Compliance Note
             Text(
-                text = "Protected with secure SHA-256 client & server hashing.\nPreserves all creator posts, Reels, and streaks.",
+                text = "Protected with salted PBKDF2-HMAC-SHA256 authentication.\nAge 13+ community (users under 18 require parental consent per India DPDP Act 2023). Public support: akashsocialappliction@gmail.com",
                 fontSize = 11.sp,
-                color = Color.White.copy(alpha = 0.5f),
+                color = Color.White.copy(alpha = 0.62f),
                 textAlign = TextAlign.Center,
                 lineHeight = 16.sp
             )
@@ -736,7 +736,7 @@ fun LoginScreen(
                         text = "Because AKASH SOCIAL allows registration without mandatory personal details (like phone or email), password recovery is available through:\n\n" +
                                 "1. Optional Linked Recovery: If you previously linked an optional email or phone number in your Profile settings.\n\n" +
                                 "2. Multi-Account Switcher: You can switch to any other saved profile on this device or create a new creator account immediately.\n\n" +
-                                "3. Owner Support: Contact verified support at support@akashsocial.com or reach out to @akash_social_application.",
+                                "3. Owner Support: Contact verified support at akashsocialappliction@gmail.com or reach out to @akash_social_application.",
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -54,6 +54,7 @@ import com.example.media.MediaPlaybackHelper
 import com.example.media.VideoMediaRepository
 import com.example.media.VideoUploadState
 import com.example.model.AudioTrack
+import com.example.model.GroupChat
 import com.example.model.ImportedVideoMedia
 import com.example.model.Post
 import com.example.model.PostType
@@ -78,6 +79,10 @@ fun ReelsScreen(
     selectedAudio: AudioTrack? = null,
     onMentionClick: (String) -> Unit = {},
     onSearchCreators: (String) -> List<User> = { emptyList() },
+    creators: List<User> = emptyList(),
+    groupChats: List<GroupChat> = emptyList(),
+    onDirectMessagePost: (String, String) -> Unit = { _, _ -> },
+    onSendGroupPost: (String, String) -> Unit = { _, _ -> },
     videoRepository: VideoMediaRepository? = null,
     importedVideo: ImportedVideoMedia? = null,
     videoUploadState: VideoUploadState = VideoUploadState.Idle,
@@ -93,6 +98,7 @@ fun ReelsScreen(
 
     var isMuted by remember { mutableStateOf(false) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
+    var activeShareReel by remember { mutableStateOf<Post?>(null) }
     var isUploadDialogOpen by remember { mutableStateOf(false) }
     var pickedVideoUri by remember { mutableStateOf<Uri?>(null) }
     var uploadCaption by remember { mutableStateOf("") }
@@ -313,7 +319,7 @@ fun ReelsScreen(
                     onToggleSave = { onToggleSave(reel.id) },
                     onToggleFan = { onToggleFan(reel.authorId) },
                     onOpenComments = { activeCommentPostId = reel.id },
-                    onShare = { onSharePost(reel.id) },
+                    onShare = { activeShareReel = reel },
                     onCreatorClick = { onCreatorClick(reel.authorId) },
                     onMentionClick = onMentionClick,
                     onReport = { onReportReel?.invoke(reel.id) }
@@ -406,6 +412,27 @@ fun ReelsScreen(
                     onDismiss = { activeCommentPostId = null }
                 )
             }
+        }
+
+        // Share Reel Bottom Sheet (Friends & Group Chats + Native Share)
+        if (activeShareReel != null) {
+            ShareMediaBottomSheet(
+                post = activeShareReel!!,
+                friends = creators.filter { it.id != currentUser.id },
+                groups = groupChats,
+                onSendDirectMessage = { partnerId, reelId ->
+                    onDirectMessagePost(partnerId, reelId)
+                    onSharePost(reelId)
+                },
+                onSendGroupMessage = { groupId, reelId ->
+                    onSendGroupPost(groupId, reelId)
+                    onSharePost(reelId)
+                },
+                onNativeShareComplete = {
+                    onSharePost(activeShareReel!!.id)
+                },
+                onDismiss = { activeShareReel = null }
+            )
         }
     }
 }
@@ -862,12 +889,9 @@ fun ReelPageItem(
                     fontSize = 15.sp,
                     color = Color.White
                 )
-                if (reel.authorHasDeveloperBadge || reel.authorId == "user_akash_dev") {
+                if (reel.authorHasVipStar || reel.authorId == "user_akash_dev") {
                     Spacer(modifier = Modifier.width(6.dp))
-                    OwnerBadge(size = 11.dp, showLabel = false)
-                } else if (reel.authorHasCreatorBadge) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    CreatorBadge(size = 11.dp, showLabel = false)
+                    VerifiedBadge(size = 14.dp)
                 }
             }
 

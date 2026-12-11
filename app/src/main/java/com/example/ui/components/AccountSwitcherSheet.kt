@@ -132,10 +132,7 @@ fun AccountSwitcherBottomSheet(
                                         fontSize = 15.sp,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    if (account.isOwner) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        OwnerBadge(size = 12.dp, showLabel = false)
-                                    } else if (account.isVerified) {
+                                    if (account.isPremiumActive() && account.isBadgeVisible("vip_star")) {
                                         Spacer(modifier = Modifier.width(4.dp))
                                         VerifiedBadge(size = 13.dp)
                                     }

@@ -1,0 +1,37 @@
+AKASH SOCIAL NAGOD — Official Signed Release Package
+====================================================
+
+Application Name : AKASH SOCIAL NAGOD
+Package ID       : com.aistudio.starpulse.vbtk
+Version          : 2.0 (versionCode 2)
+Minimum Android  : Android 7.0 (API 24)
+Target Android   : Android 14 (API 34)
+Architecture     : Universal (arm64-v8a, armeabi-v7a, x86, x86_64)
+
+Included Files
+--------------
+- AKASH_SOCIAL_RELEASE.apk : Signed release Android application package
+- SHA256SUMS.txt           : Cryptographic SHA-256 checksums for verification
+- INSTALL.txt              : Installation and verification guide
+
+1. Verify Integrity (Optional / Recommended)
+--------------------------------------------
+On Linux/macOS/Termux:
+  sha256sum -c SHA256SUMS.txt
+
+On Windows PowerShell:
+  Get-FileHash .\AKASH_SOCIAL_RELEASE.apk -Algorithm SHA256
+
+Compare the output hash with the value listed in SHA256SUMS.txt.
+
+2. Install on Android
+---------------------
+1. Download or copy AKASH_SOCIAL_RELEASE.apk to your Android 7.0+ device.
+2. Open the APK file from your Notifications or Files > Downloads.
+3. If prompted, allow "Install unknown apps" for your browser or file manager.
+4. Tap "Install" and then "Open".
+
+Support & Official Channels
+---------------------------
+Email     : akashsocialappliction@gmail.com
+Instagram : https://www.instagram.com/akash_social_application

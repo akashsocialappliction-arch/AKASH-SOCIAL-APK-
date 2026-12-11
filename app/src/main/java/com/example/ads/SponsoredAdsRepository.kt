@@ -95,6 +95,10 @@ class SponsoredAdsRepository(
         _assetUploadState.value = AdAssetUploadState.Idle
     }
 
+    fun getOwnerAuthToken(): String? {
+        return ownerBearerToken?.takeIf { it.isNotBlank() && ownerTokenExpiryMs > System.currentTimeMillis() }
+    }
+
     fun resolveFullMediaUrl(pathOrUrl: String): String {
         val clean = pathOrUrl.trim()
         if (clean.isEmpty()) return ""
@@ -118,7 +122,10 @@ class SponsoredAdsRepository(
                 val json = JSONObject(raw.ifBlank { "{}" })
                 if (!resp.isSuccessful) {
                     val msg = json.optString("message", "Unable to reach backend Owner authentication service.")
-                    _ownerAuthState.value = _ownerAuthState.value.copy(errorMessage = msg)
+                    _ownerAuthState.value = _ownerAuthState.value.copy(
+                        backendReachable = true,
+                        errorMessage = msg
+                    )
                     return@withContext Result.failure(IllegalStateException(msg))
                 }
                 val validToken = !ownerBearerToken.isNullOrBlank() && ownerTokenExpiryMs > System.currentTimeMillis()
@@ -126,6 +133,9 @@ class SponsoredAdsRepository(
                     ownerUserId = json.optString("ownerUserId", "user_akash_dev"),
                     isConfigured = json.optBoolean("isConfigured", false),
                     requiresSetup = json.optBoolean("requiresSetup", true),
+                    hasRecoverySecret = json.optBoolean("hasRecoverySecret", false),
+                    hasEnvAdminSecret = json.optBoolean("hasEnvAdminSecret", false),
+                    backendReachable = true,
                     isAuthenticated = validToken,
                     tokenExpiresAtMs = ownerTokenExpiryMs,
                     errorMessage = null
@@ -135,17 +145,27 @@ class SponsoredAdsRepository(
             }
         } catch (e: Exception) {
             val msg = "Backend unreachable for Owner verification: ${e.message ?: "Network error"}"
-            _ownerAuthState.value = _ownerAuthState.value.copy(errorMessage = msg)
+            _ownerAuthState.value = _ownerAuthState.value.copy(
+                backendReachable = false,
+                errorMessage = msg
+            )
             Result.failure(e)
         }
     }
 
-    suspend fun setupOwnerPasskey(userId: String, passkey: String): Result<OwnerBackendAuthState> = withContext(Dispatchers.IO) {
+    suspend fun setupOwnerPasskey(
+        userId: String,
+        passkey: String,
+        confirmPasskey: String? = null
+    ): Result<OwnerBackendAuthState> = withContext(Dispatchers.IO) {
         _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = true, errorMessage = null)
         try {
             val body = JSONObject().apply {
                 put("userId", userId)
                 put("passkey", passkey)
+                if (confirmPasskey != null) {
+                    put("confirmPasskey", confirmPasskey)
+                }
             }
             val req = Request.Builder()
                 .url(endpointResolver("/api/owner/auth/setup"))
@@ -157,16 +177,17 @@ class SponsoredAdsRepository(
                 val json = JSONObject(raw.ifBlank { "{}" })
                 if (!resp.isSuccessful) {
                     val msg = json.optString("message", "Owner setup rejected (${resp.code})")
-                    _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = false, errorMessage = msg)
+                    _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = false, backendReachable = true, errorMessage = msg)
                     return@withContext Result.failure(IllegalStateException(msg))
                 }
                 val token = json.getString("token")
                 val exp = json.getLong("expiresAtMs")
                 persistOwnerSession(token, exp)
-                val next = OwnerBackendAuthState(
+                val next = _ownerAuthState.value.copy(
                     ownerUserId = userId,
                     isConfigured = true,
                     requiresSetup = false,
+                    backendReachable = true,
                     isAuthenticated = true,
                     tokenExpiresAtMs = exp,
                     isLoading = false,
@@ -177,7 +198,7 @@ class SponsoredAdsRepository(
             }
         } catch (e: Exception) {
             val msg = e.message ?: "Owner setup failed"
-            _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = false, errorMessage = msg)
+            _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = false, backendReachable = false, errorMessage = msg)
             Result.failure(e)
         }
     }
@@ -199,16 +220,25 @@ class SponsoredAdsRepository(
                 val json = JSONObject(raw.ifBlank { "{}" })
                 if (!resp.isSuccessful) {
                     val msg = json.optString("message", "Owner login rejected (${resp.code})")
-                    _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = false, isAuthenticated = false, errorMessage = msg)
+                    val requiresSetup = resp.code == 428 || json.optString("code") == "SETUP_REQUIRED"
+                    _ownerAuthState.value = _ownerAuthState.value.copy(
+                        isLoading = false,
+                        isAuthenticated = false,
+                        backendReachable = true,
+                        requiresSetup = requiresSetup,
+                        isConfigured = !requiresSetup,
+                        errorMessage = msg
+                    )
                     return@withContext Result.failure(IllegalStateException(msg))
                 }
                 val token = json.getString("token")
                 val exp = json.getLong("expiresAtMs")
                 persistOwnerSession(token, exp)
-                val next = OwnerBackendAuthState(
+                val next = _ownerAuthState.value.copy(
                     ownerUserId = userId,
                     isConfigured = true,
                     requiresSetup = false,
+                    backendReachable = true,
                     isAuthenticated = true,
                     tokenExpiresAtMs = exp,
                     isLoading = false,
@@ -219,6 +249,113 @@ class SponsoredAdsRepository(
             }
         } catch (e: Exception) {
             val msg = e.message ?: "Owner login failed"
+            _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = false, backendReachable = false, errorMessage = msg)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetOwnerPasskey(
+        userId: String,
+        recoverySecret: String
+    ): Result<OwnerBackendAuthState> = withContext(Dispatchers.IO) {
+        _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = true, errorMessage = null)
+        try {
+            val body = JSONObject().apply {
+                put("userId", userId)
+                put("recoverySecret", recoverySecret)
+            }
+            val builder = Request.Builder()
+                .url(endpointResolver("/api/owner/auth/reset"))
+                .addHeader("X-User-Id", userId)
+            getOwnerAuthToken()?.let { token ->
+                builder.addHeader("Authorization", "Bearer $token")
+            }
+            val req = builder
+                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (!resp.isSuccessful) {
+                    val msg = json.optString("message", "Owner password reset rejected (${resp.code})")
+                    _ownerAuthState.value = _ownerAuthState.value.copy(
+                        isLoading = false,
+                        backendReachable = true,
+                        errorMessage = msg
+                    )
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                ownerBearerToken = null
+                ownerTokenExpiryMs = 0L
+                prefs?.edit()?.remove(KEY_OWNER_TOKEN)?.remove(KEY_OWNER_EXP)?.commit()
+                val next = _ownerAuthState.value.copy(
+                    ownerUserId = userId,
+                    isConfigured = false,
+                    requiresSetup = true,
+                    backendReachable = true,
+                    isAuthenticated = false,
+                    tokenExpiresAtMs = 0L,
+                    isLoading = false,
+                    errorMessage = null
+                )
+                _ownerAuthState.value = next
+                Result.success(next)
+            }
+        } catch (e: Exception) {
+            val msg = "Backend unreachable for Owner recovery: ${e.message ?: "Network error"}"
+            _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = false, backendReachable = false, errorMessage = msg)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun changeOwnerPasskey(
+        userId: String,
+        currentPasskey: String,
+        newPasskey: String,
+        confirmPasskey: String
+    ): Result<OwnerBackendAuthState> = withContext(Dispatchers.IO) {
+        val token = getOwnerAuthToken()
+            ?: return@withContext Result.failure(IllegalStateException("Verified Owner session required to change password."))
+        _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = true, errorMessage = null)
+        try {
+            val body = JSONObject().apply {
+                put("userId", userId)
+                put("currentPasskey", currentPasskey)
+                put("newPasskey", newPasskey)
+                put("confirmPasskey", confirmPasskey)
+            }
+            val req = Request.Builder()
+                .url(endpointResolver("/api/owner/auth/change-password"))
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("X-User-Id", userId)
+                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (!resp.isSuccessful) {
+                    val msg = json.optString("message", "Password change rejected (${resp.code})")
+                    _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = false, errorMessage = msg)
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                val newToken = json.getString("token")
+                val exp = json.getLong("expiresAtMs")
+                persistOwnerSession(newToken, exp)
+                val next = _ownerAuthState.value.copy(
+                    ownerUserId = userId,
+                    isConfigured = true,
+                    requiresSetup = false,
+                    backendReachable = true,
+                    isAuthenticated = true,
+                    tokenExpiresAtMs = exp,
+                    isLoading = false,
+                    errorMessage = null
+                )
+                _ownerAuthState.value = next
+                Result.success(next)
+            }
+        } catch (e: Exception) {
+            val msg = e.message ?: "Owner password change failed"
             _ownerAuthState.value = _ownerAuthState.value.copy(isLoading = false, errorMessage = msg)
             Result.failure(e)
         }
@@ -227,7 +364,7 @@ class SponsoredAdsRepository(
     fun lockOwnerSession() {
         ownerBearerToken = null
         ownerTokenExpiryMs = 0L
-        prefs?.edit()?.remove(KEY_OWNER_TOKEN)?.remove(KEY_OWNER_EXP)?.apply()
+        prefs?.edit()?.remove(KEY_OWNER_TOKEN)?.remove(KEY_OWNER_EXP)?.commit()
         _ownerAuthState.value = _ownerAuthState.value.copy(isAuthenticated = false, tokenExpiresAtMs = 0L)
         _adminCampaigns.value = emptyList()
         _analyticsReport.value = null
@@ -236,7 +373,7 @@ class SponsoredAdsRepository(
     private fun persistOwnerSession(token: String, exp: Long) {
         ownerBearerToken = token
         ownerTokenExpiryMs = exp
-        prefs?.edit()?.putString(KEY_OWNER_TOKEN, token)?.putLong(KEY_OWNER_EXP, exp)?.apply()
+        prefs?.edit()?.putString(KEY_OWNER_TOKEN, token)?.putLong(KEY_OWNER_EXP, exp)?.commit()
     }
 
     // ----------------- MEDIA UPLOAD (AD VIDEO, THUMBNAIL, LOGO) -----------------

@@ -191,13 +191,21 @@ fun SpecialPremiumBadge(
 @Composable
 fun VerifiedBadge(
     modifier: Modifier = Modifier,
-    size: Dp = 15.dp
+    size: Dp = 15.dp,
+    onClick: (() -> Unit)? = null
 ) {
+    val clickModifier = if (onClick != null) {
+        modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    } else {
+        modifier
+    }
     Icon(
         imageVector = Icons.Filled.Verified,
-        contentDescription = "Verified",
+        contentDescription = "Verified Premium Member",
         tint = ReachCyanGlow,
-        modifier = modifier
+        modifier = clickModifier
             .size(size)
             .testTag("verified_badge")
     )
@@ -451,55 +459,6 @@ fun UserAvatar(
                     .background(FriendEmeraldGlow)
                     .border(1.5.dp, ringBg, CircleShape)
             )
-        } else if (user.isOwner) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 1.dp, y = 1.dp)
-                    .size((size.value * 0.36f).dp)
-                    .clip(CircleShape)
-                    .background(ringBg)
-                    .border(1.dp, VipGold, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.VerifiedUser,
-                    contentDescription = "Founder • Creator",
-                    tint = VipGold,
-                    modifier = Modifier.size((size.value * 0.22f).dp)
-                )
-            }
-        } else if (user.isDeveloper) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 1.dp, y = 1.dp)
-                    .size((size.value * 0.36f).dp)
-                    .clip(CircleShape)
-                    .background(ringBg)
-                    .border(1.dp, ReachCyanGlow, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Code,
-                    contentDescription = "Developer of AKASH SOCIAL",
-                    tint = ReachCyanGlow,
-                    modifier = Modifier.size((size.value * 0.22f).dp)
-                )
-            }
-        } else if (user.vipStarActive) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 1.dp, y = 1.dp)
-                    .size((size.value * 0.38f).dp)
-                    .clip(CircleShape)
-                    .background(ringBg)
-                    .border(1.dp, VipGold, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                PremiumStarBadgeImage(size = (size.value * 0.30f).dp)
-            }
         }
     }
 }

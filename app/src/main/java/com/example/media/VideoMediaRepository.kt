@@ -398,4 +398,77 @@ class VideoMediaRepository(private val context: Context? = null) {
             Result.failure(e)
         }
     }
+
+    suspend fun uploadUriMedia(
+        uri: Uri,
+        userId: String,
+        kind: String = "chat"
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext Result.failure(IllegalStateException("Application context unavailable"))
+        try {
+            val mimeType = ctx.contentResolver.getType(uri)?.lowercase()?.trim().orEmpty()
+            val mediaType = if (mimeType.startsWith("video/")) "video" else "image"
+            var displayName = if (mediaType == "video") "clip_${System.currentTimeMillis()}.mp4" else "img_${System.currentTimeMillis()}.jpg"
+            var sizeBytes = 0L
+
+            ctx.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        displayName = cursor.getString(nameIdx) ?: displayName
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        sizeBytes = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+
+            if (mediaType == "video") {
+                val spec = validateVideoSpec(mimeType, displayName, if (sizeBytes > 0L) sizeBytes else 1L)
+                if (!spec.isValid) {
+                    return@withContext Result.failure(IllegalArgumentException(spec.errorMessage ?: "Unsupported video"))
+                }
+            } else if (sizeBytes > 25L * 1024L * 1024L) {
+                return@withContext Result.failure(IllegalArgumentException("Image exceeds 25 MB limit."))
+            }
+
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: return@withContext Result.failure(IllegalStateException("Cannot read selected file"))
+            if (bytes.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Selected media file is empty."))
+            }
+
+            val resolvedContentType = if (mimeType.isNotBlank()) mimeType else if (mediaType == "video") "video/mp4" else "image/jpeg"
+            val body = object : RequestBody() {
+                override fun contentType(): MediaType = resolvedContentType.toMediaType()
+                override fun contentLength(): Long = bytes.size.toLong()
+                override fun writeTo(sink: BufferedSink) {
+                    sink.write(bytes)
+                }
+            }
+            val req = Request.Builder()
+                .url(resolveHttpEndpoint("/api/media/upload"))
+                .addHeader("X-File-Name", displayName)
+                .addHeader("X-User-Id", userId)
+                .addHeader("X-Media-Kind", kind)
+                .post(body)
+                .build()
+
+            uploadClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("Upload failed (HTTP ${resp.code})"))
+                }
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (json.optString("status") != "ok") {
+                    return@withContext Result.failure(IllegalStateException(json.optString("message", "Upload rejected")))
+                }
+                val rel = json.getString("mediaUrl")
+                Result.success(resolveHttpEndpoint(rel) to mediaType)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }

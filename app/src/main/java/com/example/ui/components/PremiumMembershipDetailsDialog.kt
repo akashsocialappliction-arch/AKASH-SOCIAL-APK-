@@ -103,37 +103,42 @@ fun PremiumMembershipDetailsDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Emblem
+                // Verified Blue Tick Emblem
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(68.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
-                                listOf(GoldReward.copy(alpha = 0.35f), CosmicDarkBg)
+                                listOf(ReachCyanGlow.copy(alpha = 0.28f), CosmicDarkBg)
                             )
                         )
-                        .border(1.5.dp, GoldReward, CircleShape),
+                        .border(1.5.dp, ReachCyanGlow, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    PremiumStarBadgeImage(size = 46.dp)
+                    Icon(
+                        imageVector = Icons.Filled.Verified,
+                        contentDescription = "Verified Blue Tick",
+                        tint = ReachCyanGlow,
+                        modifier = Modifier.size(38.dp)
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Title (Requirement 2: Exact header)
                 Text(
-                    text = "AKASH SOCIAL PREMIUM",
-                    fontSize = 18.sp,
+                    text = "PREMIUM MEMBER OF AKASH SOCIAL",
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Black,
                     color = Color.White,
-                    letterSpacing = 1.sp
+                    letterSpacing = 0.8.sp
                 )
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = membershipType,
-                    fontSize = 12.sp,
+                    text = "Member of AKASH SOCIAL since $memberSince",
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = StarPrimaryLight
+                    color = ReachCyanGlow
                 )
 
                 Spacer(modifier = Modifier.height(18.dp))
@@ -149,14 +154,14 @@ fun PremiumMembershipDetailsDialog(
                         // 1. Membership
                         PremiumInfoRow(
                             label = "Membership",
-                            value = "Premium Member",
-                            valueColor = GoldReward,
+                            value = membershipType,
+                            valueColor = ReachCyanGlow,
                             isBold = true,
                             testTag = "detail_membership"
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f), modifier = Modifier.padding(vertical = 8.dp))
 
-                        // 2. Member Since (Requirement 1 & 2)
+                        // 2. Member Since
                         PremiumInfoRow(
                             label = "Member Since",
                             value = memberSince,
@@ -165,7 +170,7 @@ fun PremiumMembershipDetailsDialog(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f), modifier = Modifier.padding(vertical = 8.dp))
 
-                        // 3. Status (Requirement 2)
+                        // 3. Status
                         PremiumInfoRow(
                             label = "Status",
                             value = if (isActive) "Active" else "Expired",
@@ -175,19 +180,23 @@ fun PremiumMembershipDetailsDialog(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f), modifier = Modifier.padding(vertical = 8.dp))
 
-                        // 4. Valid Until (Requirement 2)
+                        // 4. Valid Until
                         PremiumInfoRow(
                             label = "Valid Until",
-                            value = validUntil,
+                            value = if (user.isOwner) "Lifetime" else validUntil,
                             valueColor = Color.White,
                             testTag = "detail_valid_until"
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f), modifier = Modifier.padding(vertical = 8.dp))
 
-                        // 5. Remaining Validity (Requirement 2)
+                        // 5. Remaining Validity
                         PremiumInfoRow(
                             label = "Remaining",
-                            value = if (isActive) "$remainingDays Days" else "0 Days",
+                            value = when {
+                                user.isOwner -> "Lifetime"
+                                isActive -> "$remainingDays Days"
+                                else -> "0 Days"
+                            },
                             valueColor = if (isActive) ReachCyanGlow else Color.Gray,
                             isBold = true,
                             testTag = "detail_remaining"

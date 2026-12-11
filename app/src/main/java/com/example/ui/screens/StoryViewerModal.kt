@@ -338,7 +338,7 @@ fun StoryViewerModal(
                                 )
                                 if (currentStory.authorHasVipStar) {
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    com.example.ui.components.VipStarBadge(size = 12.dp)
+                                    com.example.ui.components.VerifiedBadge(size = 13.dp)
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {

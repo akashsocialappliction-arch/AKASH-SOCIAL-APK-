@@ -1,0 +1,128 @@
+[
+  {
+    "id": "user_akash_dev",
+    "username": "akash_dev",
+    "name": "Akash Singh Parihar",
+    "bio": "Owner, Creator & Developer of AKASH SOCIAL",
+    "isOwner": true,
+    "role": "OWNER",
+    "isVip": true,
+    "premiumSource": "LIFETIME",
+    "premiumMemberSinceMs": 0,
+    "premiumPaidExpiresAtMs": 0,
+    "avatarUrl": "",
+    "fansCount": 1200,
+    "friendsCount": 5,
+    "totalReach": 15000,
+    "friendIds": [
+      "user_aarav",
+      "user_priya_sharma",
+      "user_rohit_verma",
+      "user_sneha_music",
+      "user_vikram_fitness"
+    ],
+    "closeFriendsIds": [
+      "user_aarav",
+      "user_priya_sharma"
+    ]
+  },
+  {
+    "id": "user_aarav",
+    "username": "aarav_creates",
+    "name": "Aarav Sharma",
+    "bio": "Digital artist & UI explorer from Bhopal",
+    "isOwner": false,
+    "role": "USER",
+    "isVip": false,
+    "premiumSource": "NONE",
+    "premiumMemberSinceMs": 0,
+    "avatarUrl": "",
+    "fansCount": 140,
+    "friendsCount": 2,
+    "totalReach": 650,
+    "friendIds": [
+      "user_akash_dev",
+      "user_priya_sharma"
+    ],
+    "closeFriendsIds": [
+      "user_akash_dev"
+    ]
+  },
+  {
+    "id": "user_priya_sharma",
+    "username": "priya_art",
+    "name": "Priya Sharma",
+    "bio": "Digital Artist & Visual Storyteller",
+    "isOwner": false,
+    "role": "USER",
+    "isVip": false,
+    "premiumSource": "NONE",
+    "premiumMemberSinceMs": 0,
+    "avatarUrl": "",
+    "fansCount": 95,
+    "friendsCount": 2,
+    "totalReach": 420,
+    "friendIds": [
+      "user_akash_dev",
+      "user_aarav"
+    ],
+    "closeFriendsIds": []
+  },
+  {
+    "id": "user_rohit_verma",
+    "username": "rohit_v",
+    "name": "Rohit Verma",
+    "bio": "Film Director & Reel Creator",
+    "isOwner": false,
+    "role": "USER",
+    "isVip": false,
+    "premiumSource": "NONE",
+    "premiumMemberSinceMs": 0,
+    "avatarUrl": "",
+    "fansCount": 60,
+    "friendsCount": 1,
+    "totalReach": 300,
+    "friendIds": [
+      "user_akash_dev"
+    ],
+    "closeFriendsIds": []
+  },
+  {
+    "id": "user_sneha_music",
+    "username": "sneha_beats",
+    "name": "Sneha Patel",
+    "bio": "Music Producer & DJ",
+    "isOwner": false,
+    "role": "USER",
+    "isVip": false,
+    "premiumSource": "NONE",
+    "premiumMemberSinceMs": 0,
+    "avatarUrl": "",
+    "fansCount": 115,
+    "friendsCount": 1,
+    "totalReach": 520,
+    "friendIds": [
+      "user_akash_dev"
+    ],
+    "closeFriendsIds": []
+  },
+  {
+    "id": "user_vikram_fitness",
+    "username": "vikram_fit",
+    "name": "Vikram Rathore",
+    "bio": "Fitness Coach & Calisthenics Athlete",
+    "isOwner": false,
+    "role": "USER",
+    "isVip": false,
+    "premiumSource": "NONE",
+    "premiumMemberSinceMs": 0,
+    "avatarUrl": "",
+    "fansCount": 80,
+    "friendsCount": 1,
+    "totalReach": 310,
+    "friendIds": [
+      "user_akash_dev"
+    ],
+    "closeFriendsIds": []
+  }
+]

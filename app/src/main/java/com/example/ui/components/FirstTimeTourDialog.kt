@@ -49,10 +49,11 @@ data class TourStepData(
 fun FirstTimeTourDialog(
     initialStep: Int = 0,
     onStepChanged: ((Int) -> Unit)? = null,
-    onDismiss: () -> Unit,
+    onDismiss: (dontShowAgain: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var currentStepIndex by remember { mutableIntStateOf(initialStep.coerceIn(0, 5)) }
+    var currentStepIndex by remember { mutableIntStateOf(initialStep.coerceIn(0, 4)) }
+    var dontShowAgain by remember { mutableStateOf(false) }
 
     val tourSteps = remember {
         listOf(
@@ -108,11 +109,11 @@ fun FirstTimeTourDialog(
             TourStepData(
                 title = "DMs, Calls & VIP Star",
                 subtitle = "Direct Messaging & Premium Rewards",
-                description = "Connect 1-on-1 with encrypted direct messages and private voice/video calls. Earn the VIP Star badge through organic creator achievements!",
+                description = "Connect 1-on-1 with private direct messages, group chats, and voice/video calls. Earn the Premium Star badge through organic creator achievements!",
                 icon = Icons.Filled.Star,
                 accentColor = VipGold,
                 bulletPoints = listOf(
-                    "Private 1-on-1 chats and post attachment sharing",
+                    "Private 1-on-1 chats, groups, and post attachment sharing",
                     "Voice and video call launchers with friends",
                     "Unlock 20-day VIP Star trial via 100 Fans & 500 Reach"
                 )
@@ -124,7 +125,7 @@ fun FirstTimeTourDialog(
     val isLastStep = currentStepIndex == tourSteps.size - 1
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { onDismiss(dontShowAgain) },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -164,7 +165,7 @@ fun FirstTimeTourDialog(
                     )
 
                     TextButton(
-                        onClick = onDismiss,
+                        onClick = { onDismiss(dontShowAgain) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier.testTag("tour_skip_button")
                     ) {
@@ -188,7 +189,7 @@ fun FirstTimeTourDialog(
                             Brush.radialGradient(
                                 listOf(
                                     currentStep.accentColor.copy(alpha = 0.35f),
-                                    CosmicDarkBg
+                                    MaterialTheme.colorScheme.surfaceContainerLowest
                                 )
                             )
                         )
@@ -220,7 +221,7 @@ fun FirstTimeTourDialog(
                     text = currentStep.title,
                     fontWeight = FontWeight.Black,
                     fontSize = 20.sp,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
 
@@ -269,7 +270,7 @@ fun FirstTimeTourDialog(
                                 Text(
                                     text = point,
                                     fontSize = 11.5.sp,
-                                    color = Color.White.copy(alpha = 0.9f),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
                                     lineHeight = 16.sp
                                 )
                             }
@@ -277,7 +278,7 @@ fun FirstTimeTourDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 // Dot Step Indicators
                 Row(
@@ -297,7 +298,29 @@ fun FirstTimeTourDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Don't show again checkbox
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tour_dont_show_again_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Checkbox(
+                        checked = dontShowAgain,
+                        onCheckedChange = { dontShowAgain = it },
+                        modifier = Modifier.testTag("tour_dont_show_again_checkbox")
+                    )
+                    Text(
+                        text = "Don't show this welcome guide again",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Navigation Controls (Back & Next / Finish)
                 Row(
@@ -331,7 +354,7 @@ fun FirstTimeTourDialog(
                     Button(
                         onClick = {
                             if (isLastStep) {
-                                onDismiss()
+                                onDismiss(dontShowAgain)
                             } else {
                                 currentStepIndex++
                                 onStepChanged?.invoke(currentStepIndex)

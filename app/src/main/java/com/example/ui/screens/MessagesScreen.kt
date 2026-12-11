@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -29,12 +35,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
-import com.example.media.MediaPlaybackHelper
 import com.example.model.*
 import com.example.ui.components.ExoVideoPreviewPlayer
+import com.example.ui.components.NotesShelfRow
 import com.example.ui.components.UserAvatar
-import com.example.ui.components.VipStarBadge
+import com.example.ui.components.VerifiedBadge
 import com.example.ui.theme.*
+import kotlinx.coroutines.launch
 
 enum class ConversationsTab {
     DIRECT,
@@ -52,10 +59,20 @@ fun ConversationsScreen(
     onSelectGroup: (String) -> Unit,
     onCreateGroup: (name: String, description: String, emoji: String, memberIds: List<String>) -> Unit,
     onBack: () -> Unit,
+    currentUser: User? = null,
+    socialNotes: List<SocialNote> = emptyList(),
+    onOpenCreateNote: () -> Unit = {},
+    onNoteClick: (SocialNote) -> Unit = {},
+    onOwnNoteClick: (SocialNote) -> Unit = {},
+    onUploadMedia: (suspend (Uri, String) -> Result<Pair<String, String>>)? = null,
+    onCreateGroupWithAvatar: ((name: String, description: String, emoji: String, memberIds: List<String>, avatarUrl: String?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    BackHandler { onBack() }
+
     var selectedTab by remember { mutableStateOf(ConversationsTab.DIRECT) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
+    val resolvedCurrentUser = currentUser ?: creators.find { it.id == currentUserId }
 
     Column(
         modifier = modifier
@@ -142,9 +159,14 @@ fun ConversationsScreen(
             ConversationsTab.DIRECT -> {
                 DirectMessagesList(
                     currentUserId = currentUserId,
+                    currentUser = resolvedCurrentUser,
+                    socialNotes = socialNotes,
                     conversations = conversations,
                     availableCreators = creators,
-                    onSelectConversation = onSelectConversation
+                    onSelectConversation = onSelectConversation,
+                    onOpenCreateNote = onOpenCreateNote,
+                    onNoteClick = onNoteClick,
+                    onOwnNoteClick = onOwnNoteClick
                 )
             }
             ConversationsTab.GROUPS -> {
@@ -161,8 +183,13 @@ fun ConversationsScreen(
         CreateGroupDialog(
             currentUserId = currentUserId,
             availableCreators = creators.filter { it.id != currentUserId },
-            onConfirm = { name, desc, emoji, memberIds ->
-                onCreateGroup(name, desc, emoji, memberIds)
+            onUploadMedia = onUploadMedia,
+            onConfirm = { name, desc, emoji, memberIds, avatarUrl ->
+                if (onCreateGroupWithAvatar != null) {
+                    onCreateGroupWithAvatar(name, desc, emoji, memberIds, avatarUrl)
+                } else {
+                    onCreateGroup(name, desc, emoji, memberIds)
+                }
                 showCreateGroupDialog = false
             },
             onDismiss = { showCreateGroupDialog = false }
@@ -173,9 +200,14 @@ fun ConversationsScreen(
 @Composable
 private fun DirectMessagesList(
     currentUserId: String,
+    currentUser: User?,
+    socialNotes: List<SocialNote>,
     conversations: List<Conversation>,
     availableCreators: List<User>,
-    onSelectConversation: (String) -> Unit
+    onSelectConversation: (String) -> Unit,
+    onOpenCreateNote: () -> Unit,
+    onNoteClick: (SocialNote) -> Unit,
+    onOwnNoteClick: (SocialNote) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     val cleanQuery = searchQuery.trim()
@@ -207,6 +239,16 @@ private fun DirectMessagesList(
                     .testTag("user_search_input"),
                 shape = RoundedCornerShape(20.dp),
                 singleLine = true
+            )
+        }
+
+        if (cleanQuery.isEmpty() && currentUser != null) {
+            NotesShelfRow(
+                currentUser = currentUser,
+                notes = socialNotes,
+                onOpenCreateNote = onOpenCreateNote,
+                onNoteClick = onNoteClick,
+                onOwnNoteClick = onOwnNoteClick
             )
         }
 
@@ -296,7 +338,7 @@ private fun DirectMessagesList(
                                         )
                                         if (user.vipStarActive) {
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            VipStarBadge(size = 12.dp)
+                                            VerifiedBadge(size = 13.dp)
                                         }
                                     }
                                     Text(
@@ -422,7 +464,7 @@ private fun DirectMessagesList(
                                         }
                                         if (partner.vipStarActive) {
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            VipStarBadge(size = 12.dp)
+                                            VerifiedBadge(size = 13.dp)
                                         }
                                     }
                                     Text(
@@ -538,7 +580,16 @@ private fun GroupChatsList(
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(text = group.iconEmoji, fontSize = 24.sp)
+                            if (!group.avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = group.avatarUrl,
+                                    contentDescription = group.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(text = group.iconEmoji, fontSize = 24.sp)
+                            }
                         }
 
                         Spacer(modifier = Modifier.width(12.dp))
@@ -605,16 +656,50 @@ private fun GroupChatsList(
 fun CreateGroupDialog(
     currentUserId: String,
     availableCreators: List<User>,
-    onConfirm: (name: String, description: String, emoji: String, memberIds: List<String>) -> Unit,
+    onUploadMedia: (suspend (Uri, String) -> Result<Pair<String, String>>)? = null,
+    onConfirm: (name: String, description: String, emoji: String, memberIds: List<String>, avatarUrl: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val coroutineScope = rememberCoroutineScope()
     var groupName by remember { mutableStateOf("") }
     var groupDescription by remember { mutableStateOf("") }
     var selectedEmoji by remember { mutableStateOf("👥") }
+    var groupAvatarUrl by remember { mutableStateOf<String?>(null) }
+    var isUploadingAvatar by remember { mutableStateOf(false) }
+    var memberSearchQuery by remember { mutableStateOf("") }
     val selectedMembers = remember { mutableStateListOf<String>() }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            if (onUploadMedia != null) {
+                isUploadingAvatar = true
+                errorMessage = null
+                coroutineScope.launch {
+                    val result = onUploadMedia.invoke(uri, "group_avatar")
+                    isUploadingAvatar = false
+                    result.onSuccess { (url, _) ->
+                        groupAvatarUrl = url
+                    }.onFailure { err ->
+                        errorMessage = err.message ?: "Failed to upload group photo"
+                    }
+                }
+            } else {
+                groupAvatarUrl = uri.toString()
+            }
+        }
+    }
+
     val emojis = listOf("👥", "🚀", "🌟", "🎬", "🎵", "💬", "👑", "🔥", "🤝", "⚡")
+    val filteredCreators = remember(availableCreators, memberSearchQuery) {
+        val q = memberSearchQuery.trim().removePrefix("@")
+        if (q.isBlank()) availableCreators
+        else availableCreators.filter {
+            it.name.contains(q, ignoreCase = true) || it.username.contains(q, ignoreCase = true)
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -637,15 +722,68 @@ fun CreateGroupDialog(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Emoji Picker Row
-                Text(
-                    text = "Choose Icon:",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+                // Group Photo or Icon Picker
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                            .clickable {
+                                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                            .testTag("create_group_avatar_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when {
+                            isUploadingAvatar -> CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            !groupAvatarUrl.isNullOrBlank() -> AsyncImage(
+                                model = groupAvatarUrl,
+                                contentDescription = "Group Photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            else -> Text(text = selectedEmoji, fontSize = 24.sp)
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (groupAvatarUrl != null) "Group photo selected" else "Group Photo (Optional)",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                onClick = {
+                                    avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(if (groupAvatarUrl != null) "Change Photo" else "Pick Photo", fontSize = 11.5.sp)
+                            }
+                            if (groupAvatarUrl != null) {
+                                TextButton(
+                                    onClick = { groupAvatarUrl = null },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Use Icon", fontSize = 11.5.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Fallback Emoji Picker Row
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -653,26 +791,29 @@ fun CreateGroupDialog(
                     items(emojis) { emoji ->
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (selectedEmoji == emoji) MaterialTheme.colorScheme.primaryContainer
+                                    if (selectedEmoji == emoji && groupAvatarUrl == null) MaterialTheme.colorScheme.primaryContainer
                                     else MaterialTheme.colorScheme.surfaceVariant
                                 )
                                 .border(
-                                    width = if (selectedEmoji == emoji) 2.dp else 0.dp,
-                                    color = if (selectedEmoji == emoji) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    width = if (selectedEmoji == emoji && groupAvatarUrl == null) 2.dp else 0.dp,
+                                    color = if (selectedEmoji == emoji && groupAvatarUrl == null) MaterialTheme.colorScheme.primary else Color.Transparent,
                                     shape = CircleShape
                                 )
-                                .clickable { selectedEmoji = emoji },
+                                .clickable {
+                                    selectedEmoji = emoji
+                                    groupAvatarUrl = null
+                                },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(text = emoji, fontSize = 20.sp)
+                            Text(text = emoji, fontSize = 18.sp)
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 OutlinedTextField(
                     value = groupName,
@@ -688,7 +829,7 @@ fun CreateGroupDialog(
                         .testTag("create_group_name_input")
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 OutlinedTextField(
                     value = groupDescription,
@@ -699,26 +840,40 @@ fun CreateGroupDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "Select Initial Members (${selectedMembers.size} selected):",
+                    text = "Select Members (${selectedMembers.size} selected):",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(6.dp))
 
-                if (availableCreators.isEmpty()) {
+                OutlinedTextField(
+                    value = memberSearchQuery,
+                    onValueChange = { memberSearchQuery = it },
+                    placeholder = { Text("Search users to add...", fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_group_member_search_input"),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                if (filteredCreators.isEmpty()) {
                     Text(
-                        text = "No other creators found yet.",
+                        text = "No matching creators found.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    Box(modifier = Modifier.heightIn(max = 160.dp)) {
+                    Box(modifier = Modifier.heightIn(max = 150.dp)) {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items(availableCreators, key = { it.id }) { creator ->
+                            items(filteredCreators, key = { it.id }) { creator ->
                                 val isSelected = creator.id in selectedMembers
                                 Row(
                                     modifier = Modifier
@@ -759,7 +914,7 @@ fun CreateGroupDialog(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -778,10 +933,12 @@ fun CreateGroupDialog(
                                     groupName.trim(),
                                     groupDescription.trim(),
                                     selectedEmoji,
-                                    selectedMembers.toList()
+                                    selectedMembers.toList(),
+                                    groupAvatarUrl
                                 )
                             }
                         },
+                        enabled = !isUploadingAvatar,
                         modifier = Modifier.testTag("create_group_confirm_button")
                     ) {
                         Text("Create")
@@ -807,8 +964,16 @@ fun ChatScreen(
     onReportUser: ((userId: String) -> Unit)? = null,
     onBlockUser: ((userId: String) -> Unit)? = null,
     onBack: () -> Unit,
+    onUploadMedia: (suspend (Uri, String) -> Result<Pair<String, String>>)? = null,
+    resolvePost: ((String) -> Post?)? = null,
+    onOpenPostDetail: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    BackHandler {
+        onTyping(false)
+        onBack()
+    }
+
     var textInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     var showAttachmentDialog by remember { mutableStateOf(false) }
@@ -842,6 +1007,7 @@ fun ChatScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .testTag("chat_screen_${partner.id}")
     ) {
         // Chat Header with Presence & Typing Status
@@ -1029,28 +1195,22 @@ fun ChatScreen(
                                 bottomEnd = if (isMe) 4.dp else 18.dp
                             ),
                             color = if (isMe) StarPrimary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = if (!isMe) {
+                                androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                            } else null,
                             modifier = Modifier
                                 .widthIn(max = 280.dp)
                                 .testTag("message_bubble_${msg.id}")
                         ) {
                             Column(modifier = Modifier.padding(11.dp)) {
                                 if (msg.sharedPostId != null) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.22f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 6.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(14.dp), tint = VipGold)
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Shared Post Attachment", fontSize = 11.sp, color = VipGold)
-                                        }
-                                    }
+                                    val sharedPost = resolvePost?.invoke(msg.sharedPostId)
+                                    SharedPostAttachmentPreview(
+                                        postId = msg.sharedPostId,
+                                        sharedPost = sharedPost,
+                                        isMe = isMe,
+                                        onClick = { onOpenPostDetail?.invoke(msg.sharedPostId) }
+                                    )
                                 }
 
                                 // Photo or Video Media Attachment
@@ -1229,16 +1389,20 @@ fun ChatScreen(
                                 }
                             }
                         },
+                        enabled = textInput.isNotBlank(),
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
+                            .background(
+                                if (textInput.isNotBlank()) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
                             .testTag("chat_send_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Send",
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = if (textInput.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1247,105 +1411,20 @@ fun ChatScreen(
         }
     }
 
-    // Attachment Chooser Dialog
+    // Real Device Photo/Video Attachment Chooser Dialog
     if (showAttachmentDialog) {
-        var attachmentCaption by remember { mutableStateOf("") }
-        var selectedMediaType by remember { mutableStateOf("image") }
-
-        Dialog(onDismissRequest = { showAttachmentDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                modifier = Modifier.padding(16.dp).fillMaxWidth().testTag("chat_attachment_dialog")
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        text = "Send Media Attachment",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = { selectedMediaType = "image" },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (selectedMediaType == "image") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
-                                contentColor = if (selectedMediaType == "image") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).testTag("select_photo_type_button")
-                        ) {
-                            Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Photo", fontSize = 12.sp)
-                        }
-
-                        Button(
-                            onClick = { selectedMediaType = "video" },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (selectedMediaType == "video") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
-                                contentColor = if (selectedMediaType == "video") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).testTag("select_video_type_button")
-                        ) {
-                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Video", fontSize = 12.sp)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    OutlinedTextField(
-                        value = attachmentCaption,
-                        onValueChange = { attachmentCaption = it },
-                        placeholder = { Text("Add caption (optional)...", fontSize = 12.sp) },
-                        modifier = Modifier.fillMaxWidth().testTag("attachment_caption_input"),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    val chatContext = LocalContext.current
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        TextButton(onClick = { showAttachmentDialog = false }) {
-                            Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                val mediaUrl = if (selectedMediaType == "image") {
-                                    "https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800"
-                                } else {
-                                    MediaPlaybackHelper.getBundledSampleVideoUri(chatContext, "dm_video_attachment").toString()
-                                }
-                                val cap = attachmentCaption.trim()
-                                if (onSendMediaMessage != null) {
-                                    onSendMediaMessage(cap, mediaUrl, selectedMediaType)
-                                } else {
-                                    onSendMessage(if (cap.isNotEmpty()) cap else "Sent a $selectedMediaType")
-                                }
-                                showAttachmentDialog = false
-                            },
-                            modifier = Modifier.testTag("send_attachment_button")
-                        ) {
-                            Text("Send", fontWeight = FontWeight.Bold)
-                        }
-                    }
+        RealMediaAttachmentDialog(
+            onDismiss = { showAttachmentDialog = false },
+            onUploadMedia = onUploadMedia,
+            onSendAttachment = { caption, mediaUrl, mediaType ->
+                if (onSendMediaMessage != null) {
+                    onSendMediaMessage(caption, mediaUrl, mediaType)
+                } else {
+                    onSendMessage(if (caption.isNotEmpty()) caption else "Sent a $mediaType")
                 }
+                showAttachmentDialog = false
             }
-        }
+        )
     }
 
     // Full Screen Media Preview Modal
@@ -1417,10 +1496,19 @@ fun GroupChatScreen(
     onRemoveMember: (String) -> Unit,
     onLeaveGroup: () -> Unit,
     onBack: () -> Unit,
+    onSendMediaMessage: ((text: String, mediaUrl: String?, mediaType: String?) -> Unit)? = null,
+    onUploadMedia: (suspend (Uri, String) -> Result<Pair<String, String>>)? = null,
+    onUpdateGroupDetails: ((name: String?, avatarUrl: String?) -> Unit)? = null,
+    resolvePost: ((String) -> Post?)? = null,
+    onOpenPostDetail: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    BackHandler { onBack() }
+
     var textInput by remember { mutableStateOf("") }
     var showInfoDialog by remember { mutableStateOf(false) }
+    var showAttachmentDialog by remember { mutableStateOf(false) }
+    var fullScreenMedia by remember { mutableStateOf<Pair<String, String>?>(null) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size) {
@@ -1432,6 +1520,7 @@ fun GroupChatScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .testTag("group_chat_screen_${group.id}")
     ) {
         // Group Header
@@ -1460,7 +1549,16 @@ fun GroupChatScreen(
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = group.iconEmoji, fontSize = 20.sp)
+                        if (!group.avatarUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = group.avatarUrl,
+                                contentDescription = group.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(text = group.iconEmoji, fontSize = 20.sp)
+                        }
                     }
 
                     Spacer(modifier = Modifier.width(10.dp))
@@ -1506,7 +1604,18 @@ fun GroupChatScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(text = group.iconEmoji, fontSize = 48.sp)
+                    if (!group.avatarUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = group.avatarUrl,
+                            contentDescription = group.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                        )
+                    } else {
+                        Text(text = group.iconEmoji, fontSize = 48.sp)
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = "Welcome to ${group.name}!",
@@ -1560,12 +1669,63 @@ fun GroupChatScreen(
                                         modifier = Modifier.padding(bottom = 2.dp)
                                     )
                                 }
-                                Text(
-                                    text = msg.text,
-                                    fontSize = 13.sp,
-                                    color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    lineHeight = 18.sp
-                                )
+                                if (msg.sharedPostId != null) {
+                                    val sharedPost = resolvePost?.invoke(msg.sharedPostId)
+                                    SharedPostAttachmentPreview(
+                                        postId = msg.sharedPostId,
+                                        sharedPost = sharedPost,
+                                        isMe = isMe,
+                                        onClick = { onOpenPostDetail?.invoke(msg.sharedPostId) }
+                                    )
+                                }
+                                if (msg.mediaUrl != null) {
+                                    val mediaType = msg.mediaType ?: "image"
+                                    if (mediaType == "image") {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(150.dp)
+                                                .clickable { fullScreenMedia = Pair(msg.mediaUrl!!, "image") }
+                                                .testTag("group_image_attachment_${msg.id}")
+                                        ) {
+                                            AsyncImage(
+                                                model = msg.mediaUrl,
+                                                contentDescription = "Group image attachment",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                    } else if (mediaType == "video") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(130.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color.Black)
+                                                .clickable { fullScreenMedia = Pair(msg.mediaUrl!!, "video") }
+                                                .testTag("group_video_attachment_${msg.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.PlayCircle,
+                                                contentDescription = "Play Video",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(44.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                    }
+                                }
+                                if (msg.text.isNotEmpty()) {
+                                    Text(
+                                        text = msg.text,
+                                        fontSize = 13.sp,
+                                        color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        lineHeight = 18.sp
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Row(
                                     modifier = Modifier.align(Alignment.End),
@@ -1588,7 +1748,7 @@ fun GroupChatScreen(
             }
         }
 
-        // Input Field Bar
+        // Input Field Bar with Attachment button
         Surface(
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth()
@@ -1598,9 +1758,20 @@ fun GroupChatScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(
+                        onClick = { showAttachmentDialog = true },
+                        modifier = Modifier.testTag("group_attach_media_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AttachFile,
+                            contentDescription = "Attach Media",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
                     OutlinedTextField(
                         value = textInput,
                         onValueChange = { textInput = it },
@@ -1612,7 +1783,7 @@ fun GroupChatScreen(
                         singleLine = true
                     )
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
 
                     IconButton(
                         onClick = {
@@ -1622,17 +1793,89 @@ fun GroupChatScreen(
                                 onSendMessage(text)
                             }
                         },
+                        enabled = textInput.isNotBlank(),
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
+                            .background(
+                                if (textInput.isNotBlank()) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
                             .testTag("group_send_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Send",
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = if (textInput.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAttachmentDialog) {
+        RealMediaAttachmentDialog(
+            onDismiss = { showAttachmentDialog = false },
+            onUploadMedia = onUploadMedia,
+            onSendAttachment = { caption, mediaUrl, mediaType ->
+                if (onSendMediaMessage != null) {
+                    onSendMediaMessage(caption, mediaUrl, mediaType)
+                } else {
+                    onSendMessage(if (caption.isNotEmpty()) caption else "Sent a $mediaType")
+                }
+                showAttachmentDialog = false
+            }
+        )
+    }
+
+    if (fullScreenMedia != null) {
+        val (mediaUrl, type) = fullScreenMedia!!
+        Dialog(onDismissRequest = { fullScreenMedia = null }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black,
+                modifier = Modifier.fillMaxWidth().wrapContentHeight()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (type == "image") "Photo Viewer" else "Video Player",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        IconButton(onClick = { fullScreenMedia = null }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    if (type == "image") {
+                        AsyncImage(
+                            model = mediaUrl,
+                            contentDescription = "Full Image",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 400.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    } else {
+                        ExoVideoPreviewPlayer(
+                            mediaUri = mediaUrl,
+                            autoPlay = true,
+                            isMuted = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp)
+                                .clip(RoundedCornerShape(8.dp))
                         )
                     }
                 }
@@ -1647,12 +1890,301 @@ fun GroupChatScreen(
             allCreators = allCreators,
             onAddMember = onAddMember,
             onRemoveMember = onRemoveMember,
+            onUploadMedia = onUploadMedia,
+            onUpdateGroupDetails = onUpdateGroupDetails,
             onLeaveGroup = {
                 showInfoDialog = false
                 onLeaveGroup()
             },
             onDismiss = { showInfoDialog = false }
         )
+    }
+}
+
+@Composable
+private fun SharedPostAttachmentPreview(
+    postId: String,
+    sharedPost: Post?,
+    isMe: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isMe) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(
+            0.5.dp,
+            if (isMe) Color.White.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .clickable { onClick() }
+            .testTag("shared_post_preview_$postId")
+    ) {
+        Row(
+            modifier = Modifier.padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (sharedPost?.mediaUri != null && sharedPost.type == PostType.PHOTO) {
+                AsyncImage(
+                    model = sharedPost.mediaUri,
+                    contentDescription = "Shared post thumbnail",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StarPrimary.copy(alpha = 0.25f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = when (sharedPost?.type) {
+                            PostType.REEL, PostType.VIDEO, PostType.STAR_CLIP -> Icons.Filled.PlayCircle
+                            else -> Icons.Filled.Share
+                        },
+                        contentDescription = null,
+                        tint = if (isMe) Color.White else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = sharedPost?.let { "${it.authorName} • ${it.type.name}" } ?: "Shared Post",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = sharedPost?.caption?.take(60)?.ifBlank { "Tap to open post" } ?: "Tap to open post",
+                    fontSize = 11.sp,
+                    color = if (isMe) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RealMediaAttachmentDialog(
+    onDismiss: () -> Unit,
+    onUploadMedia: (suspend (Uri, String) -> Result<Pair<String, String>>)?,
+    onSendAttachment: (caption: String, mediaUrl: String, mediaType: String) -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    var attachmentCaption by remember { mutableStateOf("") }
+    var pickedUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedMediaType by remember { mutableStateOf("image") }
+    var uploadedUrl by remember { mutableStateOf<String?>(null) }
+    var isUploading by remember { mutableStateOf(false) }
+    var uploadError by remember { mutableStateOf<String?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pickedUri = uri
+            pickedMediaType = "image"
+            uploadedUrl = null
+            uploadError = null
+            if (onUploadMedia != null) {
+                isUploading = true
+                coroutineScope.launch {
+                    val res = onUploadMedia.invoke(uri, "chat")
+                    isUploading = false
+                    res.onSuccess { (url, _) ->
+                        uploadedUrl = url
+                    }.onFailure { err ->
+                        uploadError = err.message ?: "Failed to upload photo"
+                    }
+                }
+            } else {
+                uploadedUrl = uri.toString()
+            }
+        }
+    }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pickedUri = uri
+            pickedMediaType = "video"
+            uploadedUrl = null
+            uploadError = null
+            if (onUploadMedia != null) {
+                isUploading = true
+                coroutineScope.launch {
+                    val res = onUploadMedia.invoke(uri, "chat")
+                    isUploading = false
+                    res.onSuccess { (url, _) ->
+                        uploadedUrl = url
+                    }.onFailure { err ->
+                        uploadError = err.message ?: "Failed to upload video"
+                    }
+                }
+            } else {
+                uploadedUrl = uri.toString()
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .padding(16.dp)
+                .fillMaxWidth()
+                .testTag("chat_attachment_dialog")
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = "Send Real Photo or Video",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (pickedUri != null && pickedMediaType == "image") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = if (pickedUri != null && pickedMediaType == "image") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("select_photo_type_button")
+                    ) {
+                        Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pick Photo", fontSize = 12.sp)
+                    }
+
+                    Button(
+                        onClick = {
+                            videoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (pickedUri != null && pickedMediaType == "video") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = if (pickedUri != null && pickedMediaType == "video") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("select_video_type_button")
+                    ) {
+                        Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pick Video", fontSize = 12.sp)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                when {
+                    isUploading -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Uploading $pickedMediaType to server...", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    uploadedUrl != null -> {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = FriendEmerald.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = FriendEmerald, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${pickedMediaType.replaceFirstChar { it.uppercase() }} ready to send",
+                                    fontSize = 12.sp,
+                                    color = FriendEmerald,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        Text(
+                            text = "Select an image or video from your device gallery.",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (!uploadError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = uploadError!!,
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = attachmentCaption,
+                    onValueChange = { attachmentCaption = it },
+                    placeholder = { Text("Add caption (optional)...", fontSize = 12.sp) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("attachment_caption_input"),
+                    shape = RoundedCornerShape(12.dp),
+                    singleLine = true
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val finalUrl = uploadedUrl ?: return@Button
+                            onSendAttachment(attachmentCaption.trim(), finalUrl, pickedMediaType)
+                        },
+                        enabled = uploadedUrl != null && !isUploading,
+                        modifier = Modifier.testTag("send_attachment_button")
+                    ) {
+                        Text("Send", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1664,12 +2196,39 @@ fun GroupInfoDialog(
     onAddMember: (String) -> Unit,
     onRemoveMember: (String) -> Unit,
     onLeaveGroup: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onUploadMedia: (suspend (Uri, String) -> Result<Pair<String, String>>)? = null,
+    onUpdateGroupDetails: ((name: String?, avatarUrl: String?) -> Unit)? = null
 ) {
+    val coroutineScope = rememberCoroutineScope()
     val isAdmin = group.isAdmin(currentUserId)
     val nonMembers = allCreators.filter { it.id !in group.memberIds }
-    var selectedUserToAdd by remember { mutableStateOf<String?>(null) }
+    var editedName by remember(group.name) { mutableStateOf(group.name) }
+    var isUploadingAvatar by remember { mutableStateOf(false) }
+    var avatarUploadError by remember { mutableStateOf<String?>(null) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
+
+    val groupAvatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            if (onUploadMedia != null) {
+                isUploadingAvatar = true
+                avatarUploadError = null
+                coroutineScope.launch {
+                    val res = onUploadMedia.invoke(uri, "group_avatar")
+                    isUploadingAvatar = false
+                    res.onSuccess { (url, _) ->
+                        onUpdateGroupDetails?.invoke(null, url)
+                    }.onFailure { err ->
+                        avatarUploadError = err.message ?: "Failed to update photo"
+                    }
+                }
+            } else {
+                onUpdateGroupDetails?.invoke(null, uri.toString())
+            }
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -1689,12 +2248,26 @@ fun GroupInfoDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .clickable(enabled = isAdmin && onUpdateGroupDetails != null) {
+                                groupAvatarPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = group.iconEmoji, fontSize = 22.sp)
+                        when {
+                            isUploadingAvatar -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            !group.avatarUrl.isNullOrBlank() -> AsyncImage(
+                                model = group.avatarUrl,
+                                contentDescription = group.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            else -> Text(text = group.iconEmoji, fontSize = 22.sp)
+                        }
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1710,6 +2283,45 @@ fun GroupInfoDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        if (isAdmin && onUpdateGroupDetails != null) {
+                            Text(
+                                text = "Tap group icon to change photo",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                if (!avatarUploadError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(text = avatarUploadError!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                }
+
+                if (isAdmin && onUpdateGroupDetails != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = editedName,
+                            onValueChange = { editedName = it },
+                            label = { Text("Rename Group", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                if (editedName.trim().length >= 2) {
+                                    onUpdateGroupDetails(editedName.trim(), null)
+                                }
+                            },
+                            enabled = editedName.trim().length >= 2 && editedName.trim() != group.name
+                        ) {
+                            Text("Save", fontSize = 11.5.sp)
                         }
                     }
                 }

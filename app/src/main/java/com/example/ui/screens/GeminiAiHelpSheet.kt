@@ -46,6 +46,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.model.AiChatMessage
 import com.example.ai.AiStudioQuotaManager
 import com.example.model.*
+import com.example.ui.components.SearchGroundingAttributionSection
+import com.example.ui.components.safeOpenWebUrl
 import com.example.ui.theme.*
 
 /**
@@ -228,11 +230,13 @@ private fun AkashAiChatContent(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (isMaximized) Modifier.fillMaxHeight().padding(top = 28.dp)
+                if (isMaximized) Modifier.fillMaxHeight().statusBarsPadding()
                 else Modifier.fillMaxHeight(0.85f)
             )
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 16.dp)
-            .padding(bottom = 16.dp)
+            .padding(bottom = 12.dp)
     ) {
         // --- Header ---
         Row(
@@ -430,14 +434,7 @@ private fun AkashAiChatContent(
                         clipboard.setPrimaryClip(ClipData.newPlainText("AKASH AI Answer", text))
                         Toast.makeText(context, "Copied to clipboard!", Toast.LENGTH_SHORT).show()
                     },
-                    onOpenUrl = { url ->
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                            context.startActivity(intent)
-                        } catch (_: Exception) {
-                            Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    onOpenUrl = { url -> safeOpenWebUrl(context, url) }
                 )
             }
 
@@ -509,15 +506,15 @@ private fun AkashAiChatContent(
                     },
                     enabled = inputText.isNotBlank() && !isThinking,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(if (inputText.isNotBlank()) StarPrimary else Color.Gray.copy(alpha = 0.4f))
+                        .background(if (inputText.isNotBlank()) StarPrimary else MaterialTheme.colorScheme.surfaceVariant)
                         .testTag("ai_send_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Send",
-                        tint = Color.White,
+                        tint = if (inputText.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -585,34 +582,6 @@ fun AkashAiChatBubble(
             modifier = Modifier.widthIn(max = 330.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                // Grounding Badge Indicator
-                if (!isUser && message.isGrounded) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = ReachCyan.copy(alpha = 0.15f),
-                        modifier = Modifier.padding(bottom = 6.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = ReachCyanGlow,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Grounded with Google Search",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = ReachCyanGlow
-                            )
-                        }
-                    }
-                }
-
                 // Message Text
                 Text(
                     text = message.text,
@@ -625,43 +594,15 @@ fun AkashAiChatBubble(
                     lineHeight = 19.sp
                 )
 
-                // Source Citations Links
-                if (!isUser && message.sources.isNotEmpty()) {
+                // Shared Google Search Grounding Badge + Query Pills + Clickable Source Chips
+                if (!isUser && (message.isGrounded || message.searchQueries.isNotEmpty() || message.sources.isNotEmpty())) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Sources & References:",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = ReachCyanGlow
+                    SearchGroundingAttributionSection(
+                        isGrounded = message.isGrounded,
+                        searchQueries = message.searchQueries,
+                        sources = message.sources,
+                        onOpenUrl = onOpenUrl
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        message.sources.forEachIndexed { idx, source ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
-                                    .clickable { onOpenUrl(source.url) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = "Open Source",
-                                    tint = ReachCyanGlow,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "[${idx + 1}] ${source.title}",
-                                    fontSize = 10.5.sp,
-                                    color = ReachCyanGlow,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -677,13 +618,13 @@ fun AkashAiChatBubble(
                             // Copy Action
                             IconButton(
                                 onClick = { onCopy(message.text) },
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.minimumInteractiveComponentSize().size(32.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.ContentCopy,
                                     contentDescription = "Copy Response",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
 

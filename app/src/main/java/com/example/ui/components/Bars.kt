@@ -45,7 +45,7 @@ fun StarPulseTopBar(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
+        tonalElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("starpulse_top_bar")
@@ -256,7 +256,7 @@ fun StarPulseBottomBar(
         )
         NavigationBar(
             containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
+            tonalElevation = 1.dp,
             windowInsets = WindowInsets.navigationBars,
             modifier = Modifier
                 .fillMaxWidth()

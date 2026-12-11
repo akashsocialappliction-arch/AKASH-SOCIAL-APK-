@@ -235,6 +235,85 @@ class SponsoredAdsEngineTest(unittest.TestCase):
         self.assertEqual(today_report["uniqueViewers"], 1)
         self.assertEqual(today_report["repeatViewers"], 0)
 
+    def test_7_owner_password_reset_manual_setup_and_change_flow(self):
+        # Seed a campaign & wallet to prove reset never deletes app data
+        camp = self.engine.create_campaign(self._sample_campaign_payload(), "user_akash_dev")
+        old_token_headers = dict(self.owner_headers)
+
+        # Normal user cannot reset or change owner password
+        with self.assertRaises(AdsEngineError) as non_owner_reset:
+            self.engine.reset_owner_passkey("user_aarav", "anything", DEFAULT_USERS)
+        self.assertEqual(non_owner_reset.exception.status, 403)
+
+        # Public bypass blocked when OWNER_RECOVERY_SECRET is unset
+        prev_rec = os.environ.pop("OWNER_RECOVERY_SECRET", None)
+        try:
+            with self.assertRaises(AdsEngineError) as no_rec:
+                self.engine.reset_owner_passkey("user_akash_dev", "", DEFAULT_USERS)
+            self.assertEqual(no_rec.exception.status, 403)
+            self.assertEqual(no_rec.exception.code, "RECOVERY_SECRET_NOT_CONFIGURED")
+
+            # Set server-only OWNER_RECOVERY_SECRET and verify wrong secret is rejected
+            os.environ["OWNER_RECOVERY_SECRET"] = "deploy-recovery-9876"
+            with self.assertRaises(AdsEngineError) as bad_rec:
+                self.engine.reset_owner_passkey("user_akash_dev", "wrong-secret", DEFAULT_USERS)
+            self.assertEqual(bad_rec.exception.status, 401)
+            self.assertEqual(bad_rec.exception.code, "INVALID_RECOVERY_SECRET")
+
+            # Valid recovery secret clears old hash without auto-generating any password
+            reset_res = self.engine.reset_owner_passkey("user_akash_dev", "deploy-recovery-9876", DEFAULT_USERS)
+            self.assertTrue(reset_res["requiresSetup"])
+            status = self.engine.get_owner_auth_status()
+            self.assertFalse(status["isConfigured"])
+            self.assertTrue(status["requiresSetup"])
+            self.assertFalse(status["hasPasswordHash"])
+            self.assertTrue(status["hasRecoverySecret"])
+
+            # Previous bearer token is revoked after reset
+            with self.assertRaises(AdsEngineError) as revoked_tok:
+                self.engine.require_owner_auth(old_token_headers, DEFAULT_USERS)
+            self.assertEqual(revoked_tok.exception.status, 403)
+
+            # Login before manual setup returns 428 SETUP_REQUIRED
+            with self.assertRaises(AdsEngineError) as need_setup:
+                self.engine.login_owner("user_akash_dev", "owner_pass_99", DEFAULT_USERS)
+            self.assertEqual(need_setup.exception.status, 428)
+
+            # Manual setup enforces confirm match & length >= 6
+            with self.assertRaises(AdsEngineError) as mismatch:
+                self.engine.setup_owner_passkey("user_akash_dev", "NewPass!2026", DEFAULT_USERS, confirm_passkey="Different!2026")
+            self.assertEqual(mismatch.exception.code, "PASSKEY_MISMATCH")
+
+            setup_res = self.engine.setup_owner_passkey("user_akash_dev", "NewPass!2026", DEFAULT_USERS, confirm_passkey="NewPass!2026")
+            new_headers = {"Authorization": f"Bearer {setup_res['token']}", "X-User-Id": "user_akash_dev"}
+
+            # Old password rejected, new password accepted
+            with self.assertRaises(AdsEngineError):
+                self.engine.login_owner("user_akash_dev", "owner_pass_99", DEFAULT_USERS)
+            relogin = self.engine.login_owner("user_akash_dev", "NewPass!2026", DEFAULT_USERS)
+            self.assertTrue(bool(relogin["token"]))
+
+            # Authenticated password change rejects wrong current password and updates cleanly
+            with self.assertRaises(AdsEngineError):
+                self.engine.change_owner_passkey("user_akash_dev", new_headers, "WrongCur", "FinalPass!77", "FinalPass!77", DEFAULT_USERS)
+
+            ch_res = self.engine.change_owner_passkey("user_akash_dev", new_headers, "NewPass!2026", "FinalPass!77", "FinalPass!77", DEFAULT_USERS)
+            self.assertTrue(bool(ch_res["token"]))
+            with self.assertRaises(AdsEngineError):
+                self.engine.login_owner("user_akash_dev", "NewPass!2026", DEFAULT_USERS)
+            self.assertTrue(bool(self.engine.login_owner("user_akash_dev", "FinalPass!77", DEFAULT_USERS)["token"]))
+
+            # CLI reset removes password hash cleanly while preserving campaign data
+            self.engine.clear_owner_password_cli()
+            self.assertTrue(self.engine.get_owner_auth_status()["requiresSetup"])
+            self.assertEqual(len(self.engine.list_campaigns_admin()), 1)
+            self.assertEqual(self.engine.list_campaigns_admin()[0]["id"], camp["id"])
+        finally:
+            if prev_rec is None:
+                os.environ.pop("OWNER_RECOVERY_SECRET", None)
+            else:
+                os.environ["OWNER_RECOVERY_SECRET"] = prev_rec
+
 
 class LiveServerHttpTest(unittest.TestCase):
     """End-to-end live TCP HTTP test against signaling_server.handle_client"""
@@ -370,6 +449,76 @@ class LiveServerHttpTest(unittest.TestCase):
         self.assertEqual(an["totalStarts"], 1)
         self.assertEqual(an["totalCompletions"], 1)
         self.assertEqual(an["totalRewardsDistributed"], 50)
+
+    def test_owner_recovery_manual_setup_and_change_over_http(self):
+        prev_rec = os.environ.pop("OWNER_RECOVERY_SECRET", None)
+        try:
+            # 1. Unknown/legacy password exists initially
+            st, raw = self._req("POST", "/api/owner/auth/setup", {
+                "userId": "user_akash_dev",
+                "passkey": "unknown_legacy_pw",
+                "confirmPasskey": "unknown_legacy_pw",
+            })
+            self.assertEqual(st, 200)
+
+            # 2. Reset without OWNER_RECOVERY_SECRET or Bearer session is rejected (403)
+            st, _ = self._req("POST", "/api/owner/auth/reset", {"userId": "user_akash_dev", "recoverySecret": ""})
+            self.assertEqual(st, 403)
+
+            # 3. With OWNER_RECOVERY_SECRET set on server, normal user is still blocked (403)
+            os.environ["OWNER_RECOVERY_SECRET"] = "akash-host-recovery-42"
+            st, status_raw = self._req("GET", "/api/owner/auth/status")
+            self.assertEqual(st, 200)
+            self.assertTrue(json.loads(status_raw)["hasRecoverySecret"])
+
+            st, _ = self._req("POST", "/api/owner/auth/reset", {
+                "userId": "user_aarav",
+                "recoverySecret": "akash-host-recovery-42",
+            })
+            self.assertEqual(st, 403)
+
+            # 4. Authorized Owner clears inaccessible password
+            st, rst_raw = self._req("POST", "/api/owner/auth/reset", {
+                "userId": "user_akash_dev",
+                "recoverySecret": "akash-host-recovery-42",
+            })
+            self.assertEqual(st, 200)
+            self.assertTrue(json.loads(rst_raw)["requiresSetup"])
+
+            # 5. Owner manually configures personal password
+            st, set_raw = self._req("POST", "/api/owner/auth/setup", {
+                "userId": "user_akash_dev",
+                "passkey": "MyManualOwnerPass!26",
+                "confirmPasskey": "MyManualOwnerPass!26",
+            })
+            self.assertEqual(st, 200)
+            tok1 = json.loads(set_raw)["token"]
+
+            # 6. Wrong password fails, exact manual password logs in
+            st, _ = self._req("POST", "/api/owner/auth/login", {"userId": "user_akash_dev", "passkey": "unknown_legacy_pw"})
+            self.assertEqual(st, 401)
+            st, _ = self._req("POST", "/api/owner/auth/login", {"userId": "user_akash_dev", "passkey": "MyManualOwnerPass!26"})
+            self.assertEqual(st, 200)
+
+            # 7. Authenticated password change rotates token and updates accepted password
+            st, ch_raw = self._req("POST", "/api/owner/auth/change-password", {
+                "userId": "user_akash_dev",
+                "currentPasskey": "MyManualOwnerPass!26",
+                "newPasskey": "RotatedOwnerPass!99",
+                "confirmPasskey": "RotatedOwnerPass!99",
+            }, headers={"Authorization": f"Bearer {tok1}", "X-User-Id": "user_akash_dev"})
+            self.assertEqual(st, 200)
+            self.assertNotEqual(json.loads(ch_raw)["token"], tok1)
+
+            st, _ = self._req("POST", "/api/owner/auth/login", {"userId": "user_akash_dev", "passkey": "MyManualOwnerPass!26"})
+            self.assertEqual(st, 401)
+            st, _ = self._req("POST", "/api/owner/auth/login", {"userId": "user_akash_dev", "passkey": "RotatedOwnerPass!99"})
+            self.assertEqual(st, 200)
+        finally:
+            if prev_rec is None:
+                os.environ.pop("OWNER_RECOVERY_SECRET", None)
+            else:
+                os.environ["OWNER_RECOVERY_SECRET"] = prev_rec
 
 
 if __name__ == "__main__":

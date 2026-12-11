@@ -646,7 +646,7 @@ fun NoteDetailDialog(
                             )
                             if (note.authorHasVipStar) {
                                 Spacer(modifier = Modifier.width(4.dp))
-                                VipStarBadge(size = 13.dp)
+                                VerifiedBadge(size = 13.dp)
                             }
                         }
                         Text(

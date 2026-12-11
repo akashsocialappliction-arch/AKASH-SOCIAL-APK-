@@ -49,12 +49,16 @@ import com.example.camera.CameraEffectsRepository
 import com.example.media.VideoMediaRepository
 import com.example.media.VideoUploadState
 import com.example.model.AudioTrack
+import com.example.model.CreatorAssistMode
+import com.example.model.CreatorSearchAssistResult
 import com.example.model.ImportedVideoMedia
+import com.example.model.PostPrivacy
 import com.example.model.PostType
 import com.example.model.User
 import com.example.ui.components.DeviceVideoEditorCard
 import com.example.ui.components.HashtagSuggestionsCard
 import com.example.ui.components.MentionSuggestionsCard
+import com.example.ui.components.SearchGroundingAttributionSection
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.extractActiveHashtagQuery
 import com.example.ui.components.extractActiveMentionQuery
@@ -144,6 +148,13 @@ fun CreatePostScreen(
     videoUploadState: VideoUploadState = VideoUploadState.Idle,
     onPublishWithMedia: ((PostType, String, List<String>, List<String>, Int?, Int, String?) -> Unit)? = null,
     onSaveDraftWithMedia: ((PostType, String, List<String>, List<String>, Int?, Int, String?) -> Unit)? = null,
+    onPublishWithPrivacy: ((PostType, String, List<String>, List<String>, Int?, Int, String?, PostPrivacy) -> Unit)? = null,
+    onSaveDraftWithPrivacy: ((PostType, String, List<String>, List<String>, Int?, Int, String?, PostPrivacy) -> Unit)? = null,
+    isCloseFriend: (String) -> Boolean = { false },
+    onToggleCloseFriend: (String) -> Result<Boolean> = { Result.success(true) },
+    creatorAssistState: CreatorSearchAssistResult = CreatorSearchAssistResult(),
+    onRunCreatorAssist: (CreatorAssistMode, String, String, String) -> Unit = { _, _, _, _ -> },
+    onClearCreatorAssist: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -153,6 +164,8 @@ fun CreatePostScreen(
     var capturedEffectName by remember { mutableStateOf<String?>(null) }
 
     var selectedType by remember { mutableStateOf(PostType.PHOTO) }
+    var selectedPrivacy by remember { mutableStateOf(PostPrivacy.PUBLIC) }
+    var showCloseFriendsDialog by remember { mutableStateOf(false) }
     var captionText by remember { mutableStateOf("") }
     var selectedHashtags by remember { mutableStateOf(listOf("#AkashSocial", "#DailyStreak")) }
     var customHashtagInput by remember { mutableStateOf("") }
@@ -817,6 +830,176 @@ fun CreatePostScreen(
                         )
                     }
 
+                    // Google Search AI Creator Assist Bar (Hashtags, Fact-Check Caption, Reel Hook Script)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("creator_search_assist_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.Public,
+                                    contentDescription = null,
+                                    tint = ReachCyanGlow,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "AI Search Assist",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ReachCyanGlow
+                                )
+                            }
+                            if (creatorAssistState.suggestedText.isNotBlank() || creatorAssistState.hashtags.isNotEmpty() || !creatorAssistState.errorMessage.isNullOrBlank()) {
+                                TextButton(
+                                    onClick = onClearCreatorAssist,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Text("Dismiss", fontSize = 11.sp)
+                                }
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(
+                                listOf(
+                                    CreatorAssistMode.HASHTAGS to "Trending #Tags",
+                                    CreatorAssistMode.CAPTION_FACT_CHECK to "Fact-Check Caption",
+                                    CreatorAssistMode.REEL_SCRIPT to "Reel Script"
+                                )
+                            ) { (mode, label) ->
+                                FilterChip(
+                                    selected = creatorAssistState.mode == mode && (creatorAssistState.isLoading || creatorAssistState.suggestedText.isNotBlank()),
+                                    onClick = {
+                                        onRunCreatorAssist(
+                                            mode,
+                                            captionText.ifBlank { selectedHashtags.joinToString(" ") },
+                                            captionText,
+                                            selectedType.name
+                                        )
+                                    },
+                                    enabled = !creatorAssistState.isLoading,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = when (mode) {
+                                                CreatorAssistMode.HASHTAGS -> Icons.Filled.Tag
+                                                CreatorAssistMode.CAPTION_FACT_CHECK -> Icons.Filled.FactCheck
+                                                else -> Icons.Filled.Movie
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    label = { Text(label, fontSize = 11.5.sp) },
+                                    modifier = Modifier.testTag("assist_chip_${mode.name.lowercase()}")
+                                )
+                            }
+                        }
+
+                        if (creatorAssistState.isLoading) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = ReachCyanGlow
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Searching Google for trends & facts...",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (!creatorAssistState.errorMessage.isNullOrBlank()) {
+                            Text(
+                                text = creatorAssistState.errorMessage,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (creatorAssistState.suggestedText.isNotBlank() || creatorAssistState.hashtags.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(0.75.dp, ReachCyan.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("creator_assist_result_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (creatorAssistState.suggestedText.isNotBlank()) {
+                                        Text(
+                                            text = creatorAssistState.suggestedText,
+                                            fontSize = 12.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            lineHeight = 18.sp
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    captionText = creatorAssistState.suggestedText.take(500)
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("apply_assist_caption_button")
+                                            ) {
+                                                Text("Apply Text", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            if (creatorAssistState.hashtags.isNotEmpty()) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        val merged = (selectedHashtags + creatorAssistState.hashtags).distinctBy { it.lowercase() }
+                                                        selectedHashtags = merged
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("apply_assist_tags_button")
+                                                ) {
+                                                    Text("+ Add ${creatorAssistState.hashtags.size} Tags", fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (creatorAssistState.hashtags.isNotEmpty()) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(creatorAssistState.hashtags) { tag ->
+                                                SuggestionChip(
+                                                    onClick = {
+                                                        val normalized = if (tag.startsWith("#")) tag else "#$tag"
+                                                        if (selectedHashtags.none { it.equals(normalized, ignoreCase = true) }) {
+                                                            selectedHashtags = selectedHashtags + normalized
+                                                        }
+                                                    },
+                                                    label = { Text(tag, fontSize = 11.sp) }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    SearchGroundingAttributionSection(
+                                        isGrounded = creatorAssistState.isGrounded,
+                                        searchQueries = creatorAssistState.searchQueries,
+                                        sources = creatorAssistState.sources
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // One-Tap Composer Quick Toolbar: # Tag, @ Mention, Music, Effects
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
@@ -1156,6 +1339,78 @@ fun CreatePostScreen(
                     }
                 }
             }
+
+            // 5b. Audience & Post Privacy Card (Public / Private Friends / Close Friends)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("create_post_privacy_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Audience & Privacy",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        TextButton(
+                            onClick = { showCloseFriendsDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("manage_close_friends_button")
+                        ) {
+                            Icon(Icons.Filled.GroupAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Close Friends (${currentUser.closeFriendsIds.size})",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PostPrivacy.values().forEach { privacy ->
+                            val isSelected = selectedPrivacy == privacy
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { selectedPrivacy = privacy },
+                                label = {
+                                    Text(
+                                        text = "${privacy.iconEmoji} ${privacy.label}",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("privacy_option_${privacy.name}")
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = selectedPrivacy.description,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         // 6. Pinned Bottom Action Dock (Minimal-Step One-Tap Publish & Draft)
@@ -1227,7 +1482,9 @@ fun CreatePostScreen(
                                     }
                                     val finalTags = collectFinalHashtags()
                                     val finalMentions = collectFinalMentions()
-                                    if (onSaveDraftWithMedia != null) {
+                                    if (onSaveDraftWithPrivacy != null) {
+                                        onSaveDraftWithPrivacy(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, selectedPrivacy)
+                                    } else if (onSaveDraftWithMedia != null) {
                                         onSaveDraftWithMedia(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri)
                                     } else {
                                         onSaveDraft?.invoke(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration)
@@ -1266,7 +1523,9 @@ fun CreatePostScreen(
                                 }
                                 val finalTags = collectFinalHashtags()
                                 val finalMentions = collectFinalMentions()
-                                if (onPublishWithMedia != null) {
+                                if (onPublishWithPrivacy != null) {
+                                    onPublishWithPrivacy(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, selectedPrivacy)
+                                } else if (onPublishWithMedia != null) {
                                     onPublishWithMedia(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri)
                                 } else {
                                     onPublish(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration)
@@ -1299,6 +1558,65 @@ fun CreatePostScreen(
         CameraEffectsStudioSheet(
             repository = effectsRepo,
             onDismiss = { isEffectsStudioOpen = false }
+        )
+    }
+
+    if (showCloseFriendsDialog) {
+        val candidateCreators = creators.filter { it.id != currentUser.id }
+        AlertDialog(
+            onDismissRequest = { showCloseFriendsDialog = false },
+            title = { Text("Manage Close Friends", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Only selected Close Friends can see posts marked 'Close Friends'.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (candidateCreators.isEmpty()) {
+                        Text(
+                            text = "No other creators available yet.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        candidateCreators.forEach { creator ->
+                            val inList = isCloseFriend(creator.id)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onToggleCloseFriend(creator.id) }
+                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                                    .testTag("toggle_close_friend_${creator.id}"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = inList,
+                                    onCheckedChange = { onToggleCloseFriend(creator.id) }
+                                )
+                                UserAvatar(user = creator, size = 32.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(creator.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Text("@${creator.displayUsername}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showCloseFriendsDialog = false }) {
+                    Text("Done")
+                }
+            }
         )
     }
 }

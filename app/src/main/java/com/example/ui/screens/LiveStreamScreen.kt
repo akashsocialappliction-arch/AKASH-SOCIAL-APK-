@@ -56,6 +56,7 @@ import com.example.model.User
 import com.example.ui.components.CreatorBadge
 import com.example.ui.components.FanFriendButton
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.VipStarBadge
 import com.example.ui.theme.*
 
@@ -761,12 +762,9 @@ fun LiveStreamScreen(
                                 fontSize = 14.sp,
                                 color = Color.White
                             )
-                            if (stream.creator.isDeveloper || stream.creator.isCreator) {
+                            if (stream.creator.isPremiumActive() && stream.creator.isBadgeVisible("vip_star")) {
                                 Spacer(modifier = Modifier.width(4.dp))
-                                CreatorBadge(size = 11.dp, showLabel = false)
-                            } else if (stream.creator.vipStarActive) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                VipStarBadge(size = 12.dp)
+                                VerifiedBadge(size = 13.dp)
                             }
                         }
                         Text(

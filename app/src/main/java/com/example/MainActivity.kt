@@ -8,8 +8,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.Scaffold
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.Alignment
@@ -138,6 +146,7 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
     val selectedNoteForDetail by viewModel.selectedNoteForDetail.collectAsStateWithLifecycle()
 
     val ownerAdsAuthState by viewModel.ownerAdsAuthState.collectAsStateWithLifecycle()
+    val isOwnerPasswordConfigured by viewModel.isOwnerPasswordConfigured.collectAsStateWithLifecycle()
     val adminAdCampaigns by viewModel.adminAdCampaigns.collectAsStateWithLifecycle()
     val isLoadingAdCampaigns by viewModel.isLoadingAdCampaigns.collectAsStateWithLifecycle()
     val adAnalyticsReport by viewModel.adAnalyticsReport.collectAsStateWithLifecycle()
@@ -197,10 +206,20 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val selectedExploreCategory by viewModel.selectedExploreCategory.collectAsStateWithLifecycle()
     val selectedExploreFilter by viewModel.selectedExploreFilter.collectAsStateWithLifecycle()
+    val discoverWebInsight by viewModel.discoverWebInsight.collectAsStateWithLifecycle()
+    val creatorAssistState by viewModel.creatorAssistState.collectAsStateWithLifecycle()
     val activeDetailPostId by viewModel.activeDetailPostId.collectAsStateWithLifecycle()
     val isFirstTimeTourVisible by viewModel.isFirstTimeTourVisible.collectAsStateWithLifecycle()
     val importedVideo by viewModel.importedVideo.collectAsStateWithLifecycle()
     val videoUploadState by viewModel.videoUploadState.collectAsStateWithLifecycle()
+    val feedbackItems by viewModel.feedbackItems.collectAsStateWithLifecycle()
+    val ownerFeedbackItems by viewModel.ownerFeedbackItems.collectAsStateWithLifecycle()
+    val aiActivityEntries by viewModel.aiActivityEntries.collectAsStateWithLifecycle()
+    val aiReviewAuditLogs by viewModel.aiReviewAuditLogs.collectAsStateWithLifecycle()
+    val aiReviewPrivacyBoundary by viewModel.aiReviewPrivacyBoundary.collectAsStateWithLifecycle()
+    val isSubmittingFeedback by viewModel.isSubmittingFeedback.collectAsStateWithLifecycle()
+    val feedbackError by viewModel.feedbackError.collectAsStateWithLifecycle()
+    val hardwareMediaCapabilities by viewModel.hardwareMediaCapabilities.collectAsStateWithLifecycle()
     var guestRestrictedActionName by remember { mutableStateOf<String?>(null) }
 
     val unreadNotifications = notifications.count { !it.isRead }
@@ -406,7 +425,10 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                         onReportMessage = { msgId, text -> viewModel.promptReport("MESSAGE", msgId, text, partner.id) },
                         onReportUser = { userId -> viewModel.promptReport("USER", userId) },
                         onBlockUser = { userId -> viewModel.blockUser(userId) },
-                        onBack = { viewModel.closeChat() }
+                        onBack = { viewModel.closeChat() },
+                        onUploadMedia = { uri, kind -> viewModel.uploadPickedMedia(uri, kind) },
+                        resolvePost = { postId -> posts.find { it.id == postId }?.takeIf { viewModel.canViewerSeePost(it) } },
+                        onOpenPostDetail = { postId -> viewModel.openPostDetail(postId) }
                     )
                 }
 
@@ -427,7 +449,16 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                 viewModel.leaveGroup(currentGroup.id)
                                 viewModel.closeGroupChat()
                             },
-                            onBack = { viewModel.closeGroupChat() }
+                            onBack = { viewModel.closeGroupChat() },
+                            onSendMediaMessage = { text, mediaUrl, mediaType ->
+                                viewModel.sendGroupMessage(currentGroup.id, text, mediaUrl = mediaUrl, mediaType = mediaType)
+                            },
+                            onUploadMedia = { uri, kind -> viewModel.uploadPickedMedia(uri, kind) },
+                            onUpdateGroupDetails = { name, avatarUrl ->
+                                viewModel.updateGroupChatDetails(currentGroup.id, name, avatarUrl)
+                            },
+                            resolvePost = { postId -> posts.find { it.id == postId }?.takeIf { viewModel.canViewerSeePost(it) } },
+                            onOpenPostDetail = { postId -> viewModel.openPostDetail(postId) }
                         )
                     }
                 }
@@ -444,7 +475,24 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                         onCreateGroup = { name, desc, emoji, members ->
                             viewModel.createGroupChat(name, desc, emoji, members)
                         },
-                        onBack = { viewModel.closeConversationsList() }
+                        onBack = { viewModel.closeConversationsList() },
+                        currentUser = currentUser,
+                        socialNotes = visibleNotes,
+                        onOpenCreateNote = {
+                            if (currentUser.isGuest) {
+                                guestRestrictedActionName = "share social notes"
+                            } else {
+                                editingNoteInitialText = ""
+                                noteMusicTrack = null
+                                viewModel.openCreateNoteDialog()
+                            }
+                        },
+                        onNoteClick = { note -> viewModel.openNoteDetail(note) },
+                        onOwnNoteClick = { note -> viewModel.openNoteDetail(note) },
+                        onUploadMedia = { uri, kind -> viewModel.uploadPickedMedia(uri, kind) },
+                        onCreateGroupWithAvatar = { name, desc, emoji, members, avatarUrl ->
+                            viewModel.createGroupChat(name, desc, emoji, members, avatarUrl)
+                        }
                     )
                 }
 
@@ -471,7 +519,7 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                     if (targetPost?.type == PostType.REEL || targetPost?.type == PostType.STAR_CLIP) {
                                         viewModel.selectTab(MainTab.REELS)
                                     } else if (notif.postId != null) {
-                                        viewModel.selectTab(MainTab.HOME)
+                                        viewModel.openPostDetail(notif.postId)
                                     } else if (notif.actorUser != null) {
                                         viewModel.openCreatorProfile(notif.actorUser.id)
                                     } else {
@@ -485,7 +533,7 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                     viewModel.openAdminUpdateCenter()
                                 }
                                 notif.postId != null -> {
-                                    viewModel.selectTab(MainTab.HOME)
+                                    viewModel.openPostDetail(notif.postId)
                                 }
                                 else -> {
                                     viewModel.selectTab(MainTab.HOME)
@@ -511,6 +559,20 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                         isAuthenticated = isModeratorAuthenticated,
                         onAuthenticate = { passcode -> viewModel.authenticateModerator(passcode) },
                         onLockSession = { viewModel.lockModeratorSession() },
+                        isOwnerPasswordConfigured = isOwnerPasswordConfigured,
+                        onSetupOwnerPassword = { newPw, confirmPw, cb ->
+                            viewModel.setupOwnerControlPassword(newPw, confirmPw, cb)
+                        },
+                        onUnlockOwnerPanel = { pw, cb ->
+                            viewModel.unlockOwnerControlPanel(pw, cb)
+                        },
+                        onResetOwnerPassword = { recKey, cb ->
+                            viewModel.resetOwnerControlPassword(recKey, cb)
+                        },
+                        onChangeOwnerPassword = { curPw, newPw, confirmPw, cb ->
+                            viewModel.changeOwnerControlPassword(curPw, newPw, confirmPw, cb)
+                        },
+                        onRefreshOwnerSecurityStatus = { viewModel.refreshOwnerSecurityState() },
                         onUpdateUserStats = { userId, fans, friends, reach, streak, missions, likes, shares, comments ->
                             viewModel.updateUserStats(userId, fans, friends, reach, streak, missions, likes, shares, comments)
                         },
@@ -554,6 +616,15 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                         onLoadSponsoredAdAnalytics = { campId, range, startD, endD ->
                             viewModel.loadSponsoredAdAnalytics(campId, range, startD, endD)
                         },
+                        feedbackItems = ownerFeedbackItems,
+                        onRefreshFeedback = { viewModel.refreshOwnerFeedback() },
+                        onUpdateFeedbackStatus = { feedbackId, status, ownerReply, onRes ->
+                            viewModel.updateOwnerFeedbackStatus(feedbackId, status, ownerReply, onRes)
+                        },
+                        aiActivityEntries = aiActivityEntries,
+                        aiReviewAuditLogs = aiReviewAuditLogs,
+                        aiReviewPrivacyBoundary = aiReviewPrivacyBoundary,
+                        onRefreshAiReview = { filterUid -> viewModel.loadOwnerAiActivityReview(filterUid) },
                         onBack = { viewModel.closeAdminUpdateCenter() }
                     )
                 }
@@ -563,7 +634,15 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                     HelpSupportScreen(
                         onContactSupport = { ctx -> viewModel.openContactSupport(ctx) },
                         onOpenAiHelp = { viewModel.openAiHelp() },
-                        onBack = { viewModel.closeHelpSupport() }
+                        onBack = { viewModel.closeHelpSupport() },
+                        feedbackItems = feedbackItems,
+                        isSubmittingFeedback = isSubmittingFeedback,
+                        feedbackError = feedbackError,
+                        onSubmitFeedback = { category, title, message, onDone ->
+                            viewModel.submitFeedback(category, title, message, onDone)
+                        },
+                        onClearFeedbackError = { viewModel.clearFeedbackError() },
+                        onRefreshFeedback = { viewModel.refreshMyFeedback() }
                     )
                 }
 
@@ -593,7 +672,7 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                             ?: currentUser
                     }
 
-                    val authorPosts = posts.filter { it.authorId == targetUser.id }
+                    val authorPosts = posts.filter { it.authorId == targetUser.id && viewModel.canViewerSeePost(it) }
                     val targetUserNote = remember(visibleNotes, targetUser.id) {
                         visibleNotes.firstOrNull { it.authorId == targetUser.id }
                     }
@@ -687,8 +766,12 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                             HomeScreen(
                                 currentUser = currentUser,
                                 creators = creators,
-                                posts = remember(posts, blockedUserIds, restrictedUserIds) {
-                                    posts.filter { it.authorId !in blockedUserIds && it.authorId !in restrictedUserIds }
+                                posts = remember(posts, currentUser.id, currentUser.closeFriendsIds, creators, blockedUserIds, restrictedUserIds) {
+                                    posts.filter {
+                                        it.authorId !in blockedUserIds &&
+                                            it.authorId !in restrictedUserIds &&
+                                            viewModel.canViewerSeePost(it)
+                                    }
                                 },
                                 spotlights = spotlights,
                                 socialNotes = visibleNotes,
@@ -733,6 +816,7 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                         viewModel.startOwnLiveStream("Live Broadcast with ${currentUser.name}")
                                     }
                                 },
+                                onRepostPost = { postId -> viewModel.repostPost(postId) },
                                 onOpenSpotlightModal = { metric -> viewModel.openSpotlightModal(metric) },
                                 onOpenAiHelp = { viewModel.openAiHelp() },
                                 onReportPost = { postId -> viewModel.promptReport("POST", postId) },
@@ -752,22 +836,30 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                 },
                                 onSharePost = { postId -> viewModel.sharePost(postId) },
                                 onDirectMessagePost = { partnerId, postId ->
-                                    viewModel.sendMessage(
-                                        partnerId = partnerId,
-                                        text = "Shared a post with you on AKASH SOCIAL 🚀",
-                                        sharedPostId = postId
-                                    )
+                                    viewModel.sharePostToFriend(partnerId, postId)
+                                },
+                                groupChats = groupChats,
+                                onSendGroupPost = { groupId, postId ->
+                                    viewModel.sharePostToGroup(groupId, postId)
                                 },
                                 onShareApp = {
                                     shareAppInvite(context)
-                                }
+                                },
+                                onNavigateToCreate = { viewModel.selectTab(MainTab.CREATE) }
                             )
                         }
 
                         MainTab.REELS -> {
-                            val reelsList = posts.filter { it.type == PostType.REEL || it.type == PostType.STAR_CLIP || it.type == PostType.VIDEO }
+                            val visiblePosts = remember(posts, currentUser.id, currentUser.closeFriendsIds, creators, blockedUserIds, restrictedUserIds) {
+                                posts.filter {
+                                    it.authorId !in blockedUserIds &&
+                                        it.authorId !in restrictedUserIds &&
+                                        viewModel.canViewerSeePost(it)
+                                }
+                            }
+                            val reelsList = visiblePosts.filter { it.type == PostType.REEL || it.type == PostType.STAR_CLIP || it.type == PostType.VIDEO }
                             ReelsScreen(
-                                reels = if (reelsList.isNotEmpty()) reelsList else posts,
+                                reels = if (reelsList.isNotEmpty()) reelsList else visiblePosts,
                                 currentUser = currentUser,
                                 onToggleLike = { postId -> viewModel.toggleLikePost(postId) },
                                 onToggleSave = { postId -> viewModel.toggleSavePost(postId) },
@@ -810,6 +902,10 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                 selectedAudio = selectedAudioForPost,
                                 onMentionClick = { username -> viewModel.openCreatorProfileByUsername(username) },
                                 onSearchCreators = { q -> viewModel.getMentionSuggestions(q) },
+                                creators = creators,
+                                groupChats = groupChats,
+                                onDirectMessagePost = { partnerId, postId -> viewModel.sharePostToFriend(partnerId, postId) },
+                                onSendGroupPost = { groupId, postId -> viewModel.sharePostToGroup(groupId, postId) },
                                 videoRepository = viewModel.videoRepository,
                                 importedVideo = importedVideo,
                                 videoUploadState = videoUploadState
@@ -817,12 +913,19 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                         }
 
                         MainTab.DISCOVER -> {
-                            val explorePosts = remember(posts, selectedExploreCategory, selectedExploreFilter) {
+                            val visiblePosts = remember(posts, currentUser.id, currentUser.closeFriendsIds, creators, blockedUserIds, restrictedUserIds) {
+                                posts.filter {
+                                    it.authorId !in blockedUserIds &&
+                                        it.authorId !in restrictedUserIds &&
+                                        viewModel.canViewerSeePost(it)
+                                }
+                            }
+                            val explorePosts = remember(visiblePosts, selectedExploreCategory, selectedExploreFilter) {
                                 viewModel.getExploreContentList()
                             }
                             DiscoverScreen(
                                 creators = creators,
-                                posts = posts,
+                                posts = visiblePosts,
                                 spotlights = spotlights,
                                 selectedSpotlightFilter = spotlightFilter,
                                 onSetSpotlightFilter = { metric -> viewModel.setSpotlightFilter(metric) },
@@ -854,7 +957,10 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                     }
                                 },
                                 onMentionClick = { username -> viewModel.openCreatorProfileByUsername(username) },
-                                onSearchCreators = { q -> viewModel.getMentionSuggestions(q) }
+                                onSearchCreators = { q -> viewModel.getMentionSuggestions(q) },
+                                discoverWebInsight = discoverWebInsight,
+                                onRetryWebInsight = { viewModel.retryDiscoverWebInsight() },
+                                onAskAkashAiWithQuery = { q -> viewModel.openAiWithQuery(q) }
                             )
                         }
 
@@ -896,6 +1002,22 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                         )
                                     }
                                 },
+                                onPublishWithPrivacy = { type, caption, tags, mentions, mediaRes, duration, mediaUri, privacy ->
+                                    if (currentUser.isGuest) {
+                                        guestRestrictedActionName = "publish posts and content"
+                                    } else {
+                                        viewModel.createPost(
+                                            type = type,
+                                            caption = caption,
+                                            hashtags = tags,
+                                            mentions = mentions,
+                                            mediaRes = mediaRes,
+                                            durationSeconds = duration,
+                                            mediaUri = mediaUri,
+                                            privacy = privacy
+                                        )
+                                    }
+                                },
                                 onSaveDraft = { type, caption, tags, mentions, mediaRes, duration ->
                                     if (currentUser.isGuest) {
                                         guestRestrictedActionName = "save post drafts"
@@ -918,12 +1040,35 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                         )
                                     }
                                 },
+                                onSaveDraftWithPrivacy = { type, caption, tags, mentions, mediaRes, duration, mediaUri, privacy ->
+                                    if (currentUser.isGuest) {
+                                        guestRestrictedActionName = "save post drafts"
+                                    } else {
+                                        viewModel.saveDraft(
+                                            type = type,
+                                            caption = caption,
+                                            hashtags = tags,
+                                            mentions = mentions,
+                                            mediaRes = mediaRes,
+                                            durationSeconds = duration,
+                                            mediaUri = mediaUri,
+                                            privacy = privacy
+                                        )
+                                    }
+                                },
+                                isCloseFriend = { userId -> viewModel.isCloseFriend(userId) },
+                                onToggleCloseFriend = { userId -> viewModel.toggleCloseFriend(userId) },
                                 onOpenAiStudio = { viewModel.openAiHelp() },
                                 creators = creators,
                                 onSearchCreators = { q -> viewModel.getMentionSuggestions(q) },
                                 videoRepository = viewModel.videoRepository,
                                 importedVideo = importedVideo,
-                                videoUploadState = videoUploadState
+                                videoUploadState = videoUploadState,
+                                creatorAssistState = creatorAssistState,
+                                onRunCreatorAssist = { mode, topic, draft, postType ->
+                                    viewModel.runCreatorSearchAssist(mode, topic, draft, postType)
+                                },
+                                onClearCreatorAssist = { viewModel.clearCreatorSearchAssist() }
                             )
                         }
 
@@ -947,6 +1092,7 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                 onToggleBadgeVisibility = { badgeId, isVisible ->
                                     viewModel.toggleBadgeVisibility(badgeId, isVisible)
                                 },
+                                hardwareCapabilities = hardwareMediaCapabilities,
                                 onBack = { viewModel.selectTab(MainTab.HOME) }
                             )
                         }
@@ -1228,6 +1374,121 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                 )
             }
 
+            // Shared Post Detail Modal
+            if (activeDetailPostId != null) {
+                val detailPost = posts.find { it.id == activeDetailPostId }?.takeIf { viewModel.canViewerSeePost(it) }
+                var detailCommentPost by remember { mutableStateOf<Post?>(null) }
+                var detailSharePost by remember { mutableStateOf<Post?>(null) }
+                Dialog(onDismissRequest = { viewModel.closePostDetail() }) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 680.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Post Details", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                IconButton(onClick = { viewModel.closePostDetail() }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Close")
+                                }
+                            }
+                            if (detailPost != null) {
+                                PostCard(
+                                    post = detailPost,
+                                    currentUserId = currentUser.id,
+                                    onToggleLike = { viewModel.toggleLikePost(detailPost.id) },
+                                    onToggleSave = { viewModel.toggleSavePost(detailPost.id) },
+                                    onCommentClick = { detailCommentPost = detailPost },
+                                    onShareClick = { detailSharePost = detailPost },
+                                    onRepostClick = { viewModel.repostPost(detailPost.id) },
+                                    onCreatorClick = {
+                                        viewModel.closePostDetail()
+                                        viewModel.openCreatorProfile(detailPost.authorId)
+                                    },
+                                    onMentionClick = { username ->
+                                        viewModel.closePostDetail()
+                                        viewModel.openCreatorProfileByUsername(username)
+                                    },
+                                    onReport = { viewModel.promptReport("POST", detailPost.id) },
+                                    onToggleFan = {
+                                        if (currentUser.isGuest) {
+                                            guestRestrictedActionName = "become a fan and build friendships"
+                                        } else {
+                                            viewModel.toggleFan(detailPost.authorId)
+                                        }
+                                    }
+                                )
+                            } else {
+                                Text(
+                                    text = "This post is restricted or unavailable.",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                detailCommentPost?.let { cp ->
+                    val freshPost = posts.find { it.id == cp.id } ?: cp
+                    CommentsBottomSheet(
+                        post = freshPost,
+                        onAddComment = { text ->
+                            if (currentUser.isGuest) {
+                                guestRestrictedActionName = "leave comments on posts"
+                            } else {
+                                viewModel.addComment(freshPost.id, text)
+                            }
+                        },
+                        onReportComment = { cId, cText, aId -> viewModel.promptReport("COMMENT", cId, cText, aId) },
+                        onSearchCreators = { q -> viewModel.getMentionSuggestions(q) },
+                        onMentionClick = { u ->
+                            detailCommentPost = null
+                            viewModel.closePostDetail()
+                            viewModel.openCreatorProfileByUsername(u)
+                        },
+                        onDismiss = { detailCommentPost = null }
+                    )
+                }
+                detailSharePost?.let { sp ->
+                    ShareMediaBottomSheet(
+                        post = sp,
+                        friends = creators,
+                        groups = groupChats,
+                        onSendDirectMessage = { partnerId, postId ->
+                            if (currentUser.isGuest) {
+                                guestRestrictedActionName = "share posts in direct messages"
+                            } else {
+                                viewModel.sharePostToFriend(partnerId, postId)
+                            }
+                        },
+                        onSendGroupMessage = { groupId, postId ->
+                            if (currentUser.isGuest) {
+                                guestRestrictedActionName = "share posts in groups"
+                            } else {
+                                viewModel.sharePostToGroup(groupId, postId)
+                            }
+                        },
+                        onNativeShareComplete = {
+                            viewModel.sharePost(sp.id)
+                            detailSharePost = null
+                        },
+                        onDismiss = { detailSharePost = null }
+                    )
+                }
+            }
+
             // Safety Report Dialog & Confirmation Modals (Section 1 & 6)
             if (reportingTarget != null) {
                 ReportDialog(
@@ -1352,7 +1613,7 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                 FirstTimeTourDialog(
                     initialStep = viewModel.getTourProgressStep(),
                     onStepChanged = { step -> viewModel.setTourProgressStep(step) },
-                    onDismiss = { viewModel.dismissFirstTimeTour() }
+                    onDismiss = { dontShowAgain -> viewModel.dismissFirstTimeTour(dontShowAgain) }
                 )
             }
 

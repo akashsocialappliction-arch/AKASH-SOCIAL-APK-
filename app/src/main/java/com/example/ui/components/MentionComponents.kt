@@ -252,13 +252,9 @@ fun MentionSuggestionsCard(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (creator.vipStarActive) {
+                                if (creator.isPremiumActive() && creator.isBadgeVisible("vip_star")) {
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    VipStarBadge(size = 11.dp)
-                                }
-                                if (creator.isVerified) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    VerifiedBadge(size = 11.dp)
+                                    VerifiedBadge(size = 12.dp)
                                 }
                                 if (creator.privacySettings.isPrivateAccount) {
                                     Spacer(modifier = Modifier.width(4.dp))

@@ -327,26 +327,13 @@ fun ProfileScreen(
                                 .padding(start = 8.dp)
                                 .horizontalScroll(rememberScrollState())
                         ) {
-                            if (user.isOwner || user.id == "user_akash_dev") {
-                                OwnerBadge(showLabel = true)
-                            } else {
-                                if (user.isCreator) {
-                                    CreatorBadge(showLabel = true)
-                                }
-                                if (user.isDeveloper) {
-                                    DeveloperBadge(showLabel = true)
-                                }
-                            }
                             StreakChip(streakDays = user.streakDays)
-                            if (user.vipStarActive) {
-                                VipStarBadge(size = 18.dp, showLabel = true)
-                            }
                         }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Name and Username
+                    // Name, Single Clickable Blue Verification Tick, and Username
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = user.name,
@@ -354,15 +341,12 @@ fun ProfileScreen(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (user.isOwner || user.id == "user_akash_dev") {
+                        if (user.isPremiumActive() && user.isBadgeVisible("vip_star")) {
                             Spacer(modifier = Modifier.width(6.dp))
-                            VerifiedBadge(size = 17.dp)
-                        } else if (user.isVerified) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            VerifiedBadge(size = 16.dp)
-                        } else if (user.vipStarActive) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            VipStarBadge(size = 16.dp)
+                            VerifiedBadge(
+                                size = 18.dp,
+                                onClick = { showPremiumDetailsDialog = true }
+                            )
                         }
                     }
                     Row(
@@ -400,15 +384,15 @@ fun ProfileScreen(
                         lineHeight = 19.sp
                     )
 
-                    // Genuine Premium Membership Status Banner (Requirements 1, 2, 3, 4, 5)
-                    if (user.isPremiumActive()) {
+                    // Clickable Premium Membership Status Banner
+                    if (user.isPremiumActive() && user.isBadgeVisible("vip_star")) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             border = androidx.compose.foundation.BorderStroke(
                                 0.75.dp,
-                                Brush.linearGradient(listOf(GoldReward.copy(alpha = 0.75f), StarPrimaryLight.copy(alpha = 0.55f)))
+                                Brush.linearGradient(listOf(ReachCyanGlow.copy(alpha = 0.65f), StarPrimaryLight.copy(alpha = 0.45f)))
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -420,19 +404,24 @@ fun ProfileScreen(
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                PremiumStarBadgeImage(size = 28.dp)
+                                Icon(
+                                    imageVector = Icons.Filled.Verified,
+                                    contentDescription = "Verified Premium Member",
+                                    tint = ReachCyanGlow,
+                                    modifier = Modifier.size(24.dp)
+                                )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Premium Member of AKASH SOCIAL",
-                                        fontSize = 13.sp,
+                                        text = "PREMIUM MEMBER OF AKASH SOCIAL",
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = GoldReward,
-                                        letterSpacing = 0.1.sp
+                                        color = ReachCyanGlow,
+                                        letterSpacing = 0.3.sp
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = "Since ${user.getFormattedPremiumMemberSince()}",
+                                        text = "Member of AKASH SOCIAL since ${user.getFormattedPremiumMemberSince()}",
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -441,7 +430,7 @@ fun ProfileScreen(
                                 Icon(
                                     imageVector = Icons.Default.ChevronRight,
                                     contentDescription = "View Membership Details",
-                                    tint = GoldReward.copy(alpha = 0.85f),
+                                    tint = ReachCyanGlow.copy(alpha = 0.85f),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -547,48 +536,6 @@ fun ProfileScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    // Special Creator & Owner Identity Card (Akash Singh Parihar)
-                    if (user.isOwner || user.id == "user_akash_dev") {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = androidx.compose.foundation.BorderStroke(
-                                0.75.dp,
-                                Brush.linearGradient(listOf(GoldReward.copy(alpha = 0.7f), StarPrimaryLight.copy(alpha = 0.55f)))
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("owner_creator_identity_card")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                PremiumStarBadgeImage(size = 30.dp)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "Official Platform Owner",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = GoldReward
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        VerifiedBadge(size = 13.dp)
-                                    }
-                                    Text(
-                                        text = "Owner • Creator • Developer of AKASH SOCIAL",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
                                 }
                             }
                         }

@@ -32,8 +32,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ai.GeminiAiService
 import com.example.ai.GeminiAiStudioService
 import com.example.model.*
+import com.example.ui.components.SearchGroundingAttributionSection
 import com.example.ui.theme.*
 import kotlinx.coroutines.launch
 import java.io.File
@@ -55,6 +57,7 @@ fun AiMusicStudioScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val studioService = remember { GeminiAiStudioService.getInstance(context) }
+    val searchAiService = remember { GeminiAiService() }
 
     var promptText by remember { mutableStateOf("") }
     var customLyricsText by remember { mutableStateOf("") }
@@ -67,6 +70,7 @@ fun AiMusicStudioScreen(
     var progressMessage by remember { mutableStateOf("") }
     var currentResult by remember { mutableStateOf<GeneratedMusicItem?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var searchBoostResult by remember { mutableStateOf(CreatorSearchAssistResult(mode = CreatorAssistMode.STUDIO_BOOST)) }
 
     // Audio Playback state
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -209,13 +213,67 @@ fun AiMusicStudioScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // SAMPLE THEMES
-            Text(
-                text = "Popular Music Prompts:",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Popular Music Prompts:",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FilledTonalButton(
+                    onClick = {
+                        if (promptText.isBlank() || searchBoostResult.isLoading) return@FilledTonalButton
+                        searchBoostResult = searchBoostResult.copy(isLoading = true, errorMessage = null)
+                        coroutineScope.launch {
+                            val res = searchAiService.fetchCreatorSearchAssist(
+                                mode = CreatorAssistMode.STUDIO_BOOST,
+                                topic = promptText,
+                                postType = "AI_MUSIC",
+                                userId = userId
+                            )
+                            searchBoostResult = res
+                            if (res.suggestedText.isNotBlank()) {
+                                promptText = res.suggestedText
+                            }
+                        }
+                    },
+                    enabled = promptText.isNotBlank() && !searchBoostResult.isLoading && !isGenerating,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("music_studio_search_boost_button")
+                ) {
+                    if (searchBoostResult.isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Searching...", fontSize = 11.5.sp)
+                    } else {
+                        Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Search Context Boost", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            if (searchBoostResult.isGrounded || searchBoostResult.searchQueries.isNotEmpty() || searchBoostResult.sources.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                SearchGroundingAttributionSection(
+                    isGrounded = searchBoostResult.isGrounded,
+                    searchQueries = searchBoostResult.searchQueries,
+                    sources = searchBoostResult.sources
+                )
+            } else if (!searchBoostResult.errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = searchBoostResult.errorMessage!!,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Spacer(modifier = Modifier.height(6.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(sampleThemes) { theme ->

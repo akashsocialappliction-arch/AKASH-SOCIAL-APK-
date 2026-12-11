@@ -73,6 +73,7 @@ fun UnifiedPremiumScreen(
     adRewardWallet: AdRewardWallet = AdRewardWallet(),
     adRewardTransactions: List<AdRewardTransaction> = emptyList(),
     onRefreshSponsoredAds: (String?) -> Unit = {},
+    hardwareCapabilities: HardwareMediaCapabilities = HardwareMediaCapabilities(),
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -241,12 +242,14 @@ fun UnifiedPremiumScreen(
             when (selectedSection) {
                 PremiumScreenSection.BENEFITS -> {
                     PremiumBenefitsSection(
-                        isVipActive = currentUser.vipStarActive
+                        isVipActive = currentUser.vipStarActive,
+                        hardwareCapabilities = hardwareCapabilities
                     )
                 }
                 PremiumScreenSection.COMPARISON -> {
                     FreeVsPremiumSection(
-                        isVipActive = currentUser.vipStarActive
+                        isVipActive = currentUser.vipStarActive,
+                        hardwareCapabilities = hardwareCapabilities
                     )
                 }
                 PremiumScreenSection.PROGRESS -> {
@@ -294,6 +297,7 @@ fun UnifiedPremiumScreen(
 @Composable
 private fun PremiumBenefitsSection(
     isVipActive: Boolean,
+    hardwareCapabilities: HardwareMediaCapabilities = HardwareMediaCapabilities(),
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -424,11 +428,15 @@ private fun PremiumBenefitsSection(
         item {
             BenefitCard(
                 icon = Icons.Filled.Hd,
-                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                title = "4K HDR Video Export",
-                description = "Hardware-accelerated 4K encoding for CameraX and video workflows.",
-                status = "In Development",
-                isUnderDevelopment = true
+                iconTint = if (hardwareCapabilities.supports4kResolution) FriendEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                title = "4K & HDR Hardware Codec Check",
+                description = hardwareCapabilities.pipelineSummary,
+                status = when {
+                    hardwareCapabilities.supportsHevc10BitHdr -> "4K + 10-bit HDR Ready"
+                    hardwareCapabilities.supports4kResolution -> "4K Encoder Ready"
+                    else -> "1080p Hardware Limit"
+                },
+                isUnderDevelopment = !hardwareCapabilities.supports4kResolution
             )
         }
 
@@ -521,6 +529,7 @@ private fun BenefitCard(
 @Composable
 private fun FreeVsPremiumSection(
     isVipActive: Boolean,
+    hardwareCapabilities: HardwareMediaCapabilities = HardwareMediaCapabilities(),
     modifier: Modifier = Modifier
 ) {
     val categories = listOf(
@@ -636,12 +645,12 @@ private fun FreeVsPremiumSection(
             ),
             ComparisonRow(
                 id = "reel_hd_export",
-                feature = "High-Bitrate 4K Export",
+                feature = "4K / HDR Hardware Video Support",
                 category = "Reels & Tools",
-                description = "Ultra high-bitrate video rendering and direct 4K master file export.",
-                freeTier = "Standard 1080p Export",
-                premiumTier = "Studio 4K High-Bitrate Export",
-                status = "Planned / Roadmap",
+                description = hardwareCapabilities.pipelineSummary,
+                freeTier = "Standard 1080p Capture",
+                premiumTier = if (hardwareCapabilities.supportsHevc10BitHdr) "4K + 10-Bit HDR Supported" else if (hardwareCapabilities.supports4kResolution) "4K Codec Supported" else "1080p Device Codec",
+                status = if (hardwareCapabilities.supports4kResolution) "Fully Working" else "Device Dependent",
                 isEssentialFree = false
             ),
 

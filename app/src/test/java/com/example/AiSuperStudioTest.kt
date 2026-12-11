@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.AiStudioQuotaManager
+import com.example.ai.GeminiAiService
 import com.example.ai.GeminiAiStudioService
 import com.example.model.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -308,5 +309,50 @@ class AiSuperStudioTest {
         // Quota should remain 0
         val finalQuota = quotaManager.currentQuota.value
         assertEquals(0, finalQuota.musicRemaining)
+    }
+
+    @Test
+    fun `gemini service strictly validates grounding urls and deduplicates citations`() {
+        val aiService = GeminiAiService()
+        val candidateJson = org.json.JSONObject(
+            """
+            {
+              "groundingMetadata": {
+                "webSearchQueries": ["  Kotlin Multiplatform  ", "Kotlin Multiplatform", "", "Compose Material 3"],
+                "groundingChunks": [
+                  {"web": {"uri": "javascript:alert(1)", "title": "Bad Link"}},
+                  {"web": {"uri": "https://developer.android.com/compose", "title": "Android Compose"}},
+                  {"web": {"uri": "https://developer.android.com/compose", "title": "Duplicate"}},
+                  {"web": {"uri": "http://kotlinlang.org/docs", "title": ""}}
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+        val (sources, queries, isGrounded) = aiService.extractDirectGrounding(candidateJson, withGrounding = true)
+        assertTrue("Expected isGrounded=true when verified sources/queries present", isGrounded)
+        assertEquals(listOf("Kotlin Multiplatform", "Compose Material 3"), queries)
+        assertEquals(2, sources.size)
+        assertEquals("https://developer.android.com/compose", sources[0].url)
+        assertEquals("http://kotlinlang.org/docs", sources[1].url)
+        assertEquals("kotlinlang.org", sources[1].title)
+
+        // When no grounding chunks/queries exist, isGrounded MUST be false even if proxy flag was true
+        val bogusProxy = org.json.JSONObject("""{"isGrounded": true, "sources": [], "searchQueries": []}""")
+        val (_, _, proxyGrounded) = aiService.parseProxyGrounding(bogusProxy)
+        assertFalse("isGrounded must be false when sources and queries are both empty", proxyGrounded)
+    }
+
+    @Test
+    fun `creator search assist rejects blank prompt cleanly without mocking`() = runTest {
+        val aiService = GeminiAiService()
+        val res = aiService.fetchCreatorSearchAssist(
+            mode = CreatorAssistMode.HASHTAGS,
+            topic = "   ",
+            draftCaption = ""
+        )
+        assertFalse(res.isGrounded)
+        assertTrue(res.sources.isEmpty())
+        assertNotNull(res.errorMessage)
     }
 }

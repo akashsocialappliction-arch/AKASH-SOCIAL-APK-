@@ -297,9 +297,70 @@ data class DraftPost(
     val hashtags: List<String> = emptyList(),
     val mentions: List<String> = emptyList(),
     val mediaUri: String? = null,
+    val mediaUris: List<String> = emptyList(),
     val savedAtText: String = "Just now",
     val audioTrack: AudioTrack? = null,
-    val privacy: PostPrivacy = PostPrivacy.PUBLIC
+    val privacy: PostPrivacy = PostPrivacy.PUBLIC,
+    val collaboratorUserIds: List<String> = emptyList()
+)
+
+enum class CollaborationStatus(val label: String) {
+    PENDING("Pending"),
+    ACCEPTED("Accepted"),
+    DECLINED("Declined"),
+    CANCELLED("Cancelled"),
+    LEFT("Left")
+}
+
+data class CollaboratorSummary(
+    val userId: String,
+    val name: String,
+    val username: String,
+    val avatarRes: Int? = null,
+    val avatarUri: String? = null,
+    val hasVipStar: Boolean = false,
+    val isVerified: Boolean = false
+)
+
+data class PostCollaboration(
+    val id: String,
+    val contentId: String,
+    val contentType: PostType = PostType.PHOTO,
+    val originalCreatorId: String,
+    val originalCreatorName: String,
+    val originalCreatorUsername: String,
+    val originalCreatorAvatarRes: Int? = null,
+    val originalCreatorAvatarUri: String? = null,
+    val invitedCreatorId: String,
+    val invitedCreatorName: String,
+    val invitedCreatorUsername: String,
+    val invitedCreatorAvatarRes: Int? = null,
+    val invitedCreatorAvatarUri: String? = null,
+    val contentPreview: String = "",
+    val contentMediaUri: String? = null,
+    val postPrivacy: PostPrivacy = PostPrivacy.PUBLIC,
+    val status: CollaborationStatus = CollaborationStatus.PENDING,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = createdAtMs,
+    val respondedAtMs: Long = 0L
+)
+
+enum class CollaborationFilterTab(val label: String) {
+    ALL("All"),
+    RECEIVED("Received"),
+    SENT("Sent"),
+    PENDING("Pending"),
+    ACCEPTED("Accepted"),
+    DECLINED("Declined"),
+    CANCELLED("Cancelled")
+}
+
+data class CreatePrefillData(
+    val type: PostType = PostType.PHOTO,
+    val caption: String = "",
+    val mediaUris: List<String> = emptyList(),
+    val hashtags: List<String> = emptyList(),
+    val audioTrack: AudioTrack? = null
 )
 
 data class Comment(
@@ -457,10 +518,28 @@ data class Post(
     val videoCropAspect: String? = null,
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
-    val privacy: PostPrivacy = PostPrivacy.PUBLIC
+    val privacy: PostPrivacy = PostPrivacy.PUBLIC,
+    val mediaUris: List<String> = emptyList(),
+    val collaborators: List<CollaboratorSummary> = emptyList(),
+    val likedByUserIds: List<String> = emptyList()
 ) {
     val isStory: Boolean get() = type == PostType.STORY
     val isStoryExpired: Boolean get() = isStory && storyExpiresAtMs > 0L && System.currentTimeMillis() > storyExpiresAtMs
+    val effectiveMediaUris: List<String>
+        get() = (mediaUris + listOfNotNull(mediaUri)).filter { it.isNotBlank() }.distinct()
+    val isSharedCollaboration: Boolean get() = collaborators.isNotEmpty()
+    fun includesCreator(userId: String): Boolean =
+        userId.isNotBlank() && (authorId == userId || collaborators.any { it.userId == userId })
+    fun allCreatorIds(): List<String> =
+        (listOf(authorId) + collaborators.map { it.userId }).filter { it.isNotBlank() }.distinct()
+    fun isLikedBy(userId: String): Boolean =
+        if (likedByUserIds.isNotEmpty()) userId in likedByUserIds else isLiked
+    fun formattedHandleAttribution(): String {
+        val primary = "@${authorUsername.removePrefix("@")}"
+        if (collaborators.isEmpty()) return primary
+        val coHandles = collaborators.joinToString(" & ") { "@${it.username.removePrefix("@")}" }
+        return "$primary & $coHandles"
+    }
 }
 
 val Post.tags: List<String> get() = hashtags
@@ -682,7 +761,11 @@ enum class NotifType {
     GROUP_MESSAGE,
     TASK_REWARD,
     SECURITY_ALERT,
-    SYSTEM_ANNOUNCEMENT
+    SYSTEM_ANNOUNCEMENT,
+    COLLAB_INVITE,
+    COLLAB_ACCEPTED,
+    COLLAB_DECLINED,
+    COLLAB_LEFT
 }
 
 data class NotificationPreferences(
@@ -709,7 +792,8 @@ data class NotificationItem(
     val isRead: Boolean = false,
     val recipientUserId: String = "",
     val threshold: Int = 0,
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val collaborationId: String? = null
 )
 
 data class AdminUpdateItem(

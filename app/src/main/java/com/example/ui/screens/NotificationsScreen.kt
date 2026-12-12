@@ -27,8 +27,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.CollaborationStatus
 import com.example.model.NotifType
 import com.example.model.NotificationItem
+import com.example.model.PostCollaboration
 import com.example.ui.theme.*
 
 /**
@@ -45,11 +47,16 @@ fun NotificationsScreen(
     onClearAll: () -> Unit = {},
     onNotificationClick: (NotificationItem) -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    collaborations: List<PostCollaboration> = emptyList(),
+    onAcceptCollaboration: (String) -> Unit = {},
+    onDeclineCollaboration: (String) -> Unit = {},
+    onOpenCollaborationsHub: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val categories = listOf(
         "All",
         "Unread",
+        "Collaborations",
         "Fans & Social",
         "Reactions & Comments",
         "Rewards & Tasks",
@@ -70,6 +77,12 @@ fun NotificationsScreen(
         when (selectedCategory) {
             "All" -> sortedNotifications
             "Unread" -> sortedNotifications.filter { !it.isRead }
+            "Collaborations" -> sortedNotifications.filter {
+                it.type == NotifType.COLLAB_INVITE ||
+                    it.type == NotifType.COLLAB_ACCEPTED ||
+                    it.type == NotifType.COLLAB_DECLINED ||
+                    it.type == NotifType.COLLAB_LEFT
+            }
             "Fans & Social" -> sortedNotifications.filter {
                 it.type == NotifType.FAN_GAINED || it.type == NotifType.FRIEND_CONNECTED
             }
@@ -144,6 +157,17 @@ fun NotificationsScreen(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
+                    }
+                }
+
+                if (onOpenCollaborationsHub != null) {
+                    TextButton(
+                        onClick = onOpenCollaborationsHub,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("notifications_manage_collabs_button")
+                    ) {
+                        Text("Collabs", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -246,8 +270,20 @@ fun NotificationsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filteredNotifications, key = { it.id }) { notif ->
+                    val matchingCollab = remember(notif.collaborationId, collaborations) {
+                        notif.collaborationId?.let { cid -> collaborations.find { it.id == cid } }
+                    }
                     NotificationCard(
                         item = notif,
+                        matchingCollab = matchingCollab,
+                        onAcceptCollab = matchingCollab?.let { c -> {
+                            onMarkAsRead(notif.id)
+                            onAcceptCollaboration(c.id)
+                        } },
+                        onDeclineCollab = matchingCollab?.let { c -> {
+                            onMarkAsRead(notif.id)
+                            onDeclineCollaboration(c.id)
+                        } },
                         onClick = {
                             onMarkAsRead(notif.id)
                             onNotificationClick(notif)
@@ -286,6 +322,9 @@ fun NotificationsScreen(
 @Composable
 private fun NotificationCard(
     item: NotificationItem,
+    matchingCollab: PostCollaboration? = null,
+    onAcceptCollab: (() -> Unit)? = null,
+    onDeclineCollab: (() -> Unit)? = null,
     onClick: () -> Unit,
     onMarkReadClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -368,6 +407,39 @@ private fun NotificationCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
+                if (item.type == NotifType.COLLAB_INVITE &&
+                    matchingCollab != null &&
+                    matchingCollab.status == CollaborationStatus.PENDING &&
+                    onAcceptCollab != null &&
+                    onDeclineCollab != null
+                ) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onAcceptCollab,
+                            colors = ButtonDefaults.buttonColors(containerColor = StarPrimary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("collab_notif_accept_${matchingCollab.id}")
+                        ) {
+                            Text("Accept", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onDeclineCollab,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("collab_notif_decline_${matchingCollab.id}")
+                        ) {
+                            Text("Decline", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Row(
@@ -381,8 +453,11 @@ private fun NotificationCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                     )
 
-                    // Destination Cue / Action Chip
-                    val destinationLabel = getDestinationLabel(item)
+                    val collabStateTag = if (item.type == NotifType.COLLAB_INVITE && matchingCollab != null && matchingCollab.status != CollaborationStatus.PENDING) {
+                        matchingCollab.status.name.lowercase().replaceFirstChar { it.uppercase() }
+                    } else null
+
+                    val destinationLabel = collabStateTag ?: getDestinationLabel(item)
                     if (destinationLabel != null) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -484,6 +559,9 @@ private fun getIconBackgroundColor(type: NotifType): Color {
         NotifType.MENTION -> VipGold.copy(alpha = 0.16f)
         NotifType.LIVE_STARTED -> Color(0xFFEF4444).copy(alpha = 0.16f)
         NotifType.SYSTEM_ANNOUNCEMENT, NotifType.SECURITY_ALERT -> StarPrimary.copy(alpha = 0.14f)
+        NotifType.COLLAB_INVITE -> StarPrimary.copy(alpha = 0.16f)
+        NotifType.COLLAB_ACCEPTED -> FriendEmerald.copy(alpha = 0.16f)
+        NotifType.COLLAB_DECLINED, NotifType.COLLAB_LEFT -> Color(0xFFEF4444).copy(alpha = 0.14f)
         else -> StarPrimary.copy(alpha = 0.14f)
     }
 }
@@ -500,6 +578,9 @@ private fun getIconTintColor(type: NotifType): Color {
         NotifType.MENTION -> VipGold
         NotifType.LIVE_STARTED -> Color(0xFFEF4444)
         NotifType.SYSTEM_ANNOUNCEMENT, NotifType.SECURITY_ALERT -> StarPrimaryLight
+        NotifType.COLLAB_INVITE -> StarPrimaryLight
+        NotifType.COLLAB_ACCEPTED -> FriendEmeraldGlow
+        NotifType.COLLAB_DECLINED, NotifType.COLLAB_LEFT -> Color(0xFFEF4444)
         else -> StarPrimaryLight
     }
 }
@@ -521,6 +602,9 @@ private fun getIconVector(type: NotifType): androidx.compose.ui.graphics.vector.
         NotifType.LIVE_STARTED -> Icons.Filled.Sensors
         NotifType.SYSTEM_ANNOUNCEMENT -> Icons.Filled.Campaign
         NotifType.SECURITY_ALERT -> Icons.Filled.Shield
+        NotifType.COLLAB_INVITE -> Icons.Filled.GroupAdd
+        NotifType.COLLAB_ACCEPTED -> Icons.Filled.Handshake
+        NotifType.COLLAB_DECLINED, NotifType.COLLAB_LEFT -> Icons.Filled.GroupRemove
         else -> Icons.Filled.Notifications
     }
 }
@@ -528,6 +612,9 @@ private fun getIconVector(type: NotifType): androidx.compose.ui.graphics.vector.
 private fun getDestinationLabel(item: NotificationItem): String? {
     return when {
         item.liveId != null -> "Watch Live"
+        item.type == NotifType.COLLAB_INVITE -> "Review Collab"
+        item.type == NotifType.COLLAB_ACCEPTED -> if (item.postId != null) "View Collab" else "Collaborations"
+        item.type == NotifType.COLLAB_DECLINED || item.type == NotifType.COLLAB_LEFT -> "Collaborations"
         item.actorUser != null && (item.type == NotifType.FAN_GAINED || item.type == NotifType.FRIEND_CONNECTED) -> "View Profile"
         item.type == NotifType.MENTION && item.postId != null -> "View Mention"
         item.type == NotifType.MENTION && item.actorUser != null -> "View Profile"

@@ -35,6 +35,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.model.*
+import com.example.ui.components.CollaboratorHeaderRow
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.*
 import kotlin.math.roundToInt
@@ -57,6 +58,7 @@ fun StoryViewerModal(
     onDeleteStory: (storyId: String) -> Unit,
     onReportStory: (storyId: String, authorId: String) -> Unit,
     onCreatorClick: (creatorId: String) -> Unit,
+    onCollaboratorClick: (creatorId: String) -> Unit = onCreatorClick,
     onDismiss: () -> Unit
 ) {
     if (stories.isEmpty()) {
@@ -308,51 +310,66 @@ fun StoryViewerModal(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable {
-                            onDismiss()
-                            onCreatorClick(currentStory.authorId)
-                        }
-                    ) {
-                        val authorUser = remember(currentStory) {
-                            User(
-                                id = currentStory.authorId,
-                                name = currentStory.authorName,
-                                username = currentStory.authorUsername,
-                                bio = "",
-                                avatarDrawableRes = currentStory.authorAvatarRes,
-                                avatarUri = currentStory.authorAvatarUri,
-                                vipStarActive = currentStory.authorHasVipStar
-                            )
-                        }
-                        UserAvatar(user = authorUser, size = 36.dp)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = currentStory.authorName,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White
-                                )
-                                if (currentStory.authorHasVipStar) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    com.example.ui.components.VerifiedBadge(size = 13.dp)
+                    if (currentStory.isSharedCollaboration) {
+                        CollaboratorHeaderRow(
+                            post = currentStory,
+                            onCreatorClick = { creatorId ->
+                                onDismiss()
+                                onCollaboratorClick(creatorId)
+                            },
+                            darkSurface = true,
+                            showBadge = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    onDismiss()
+                                    onCreatorClick(currentStory.authorId)
                                 }
+                        ) {
+                            val authorUser = remember(currentStory) {
+                                User(
+                                    id = currentStory.authorId,
+                                    name = currentStory.authorName,
+                                    username = currentStory.authorUsername,
+                                    bio = "",
+                                    avatarDrawableRes = currentStory.authorAvatarRes,
+                                    avatarUri = currentStory.authorAvatarUri,
+                                    vipStarActive = currentStory.authorHasVipStar
+                                )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = currentStory.timestampText,
-                                    fontSize = 10.sp,
-                                    color = Color.White.copy(alpha = 0.75f)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "• ${currentStory.storyAudience.label}",
-                                    fontSize = 10.sp,
-                                    color = Color.White.copy(alpha = 0.85f)
-                                )
+                            UserAvatar(user = authorUser, size = 36.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = currentStory.authorName,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                    if (currentStory.authorHasVipStar) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        com.example.ui.components.VerifiedBadge(size = 13.dp)
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = currentStory.timestampText,
+                                        fontSize = 10.sp,
+                                        color = Color.White.copy(alpha = 0.75f)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "• ${currentStory.storyAudience.label}",
+                                        fontSize = 10.sp,
+                                        color = Color.White.copy(alpha = 0.85f)
+                                    )
+                                }
                             }
                         }
                     }

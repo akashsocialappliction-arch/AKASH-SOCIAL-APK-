@@ -79,6 +79,8 @@ fun HomeScreen(
         }
     },
     isLoading: Boolean = false,
+    onEditPost: ((Post) -> Unit)? = null,
+    onDeletePost: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
@@ -158,9 +160,12 @@ fun HomeScreen(
                         repostSnackbarVisible = true
                     },
                     onCreatorClick = { onCreatorClick(post.authorId) },
+                    onCollaboratorClick = onCreatorClick,
                     onMentionClick = onMentionClick,
                     onReport = { onReportPost(post.id) },
-                    onToggleFan = { onToggleFan(post.authorId) }
+                    onToggleFan = { onToggleFan(post.authorId) },
+                    onEditPost = onEditPost?.let { cb -> { cb(post) } },
+                    onDeletePost = onDeletePost?.let { cb -> { cb(post.id) } }
                 )
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -249,7 +254,7 @@ fun CreatorStoryBar(
     onOpenReelCamera: () -> Unit = {}
 ) {
     val myStory = remember(stories, currentUser.id) {
-        stories.firstOrNull { it.authorId == currentUser.id }
+        stories.firstOrNull { it.includesCreator(currentUser.id) }
     }
 
     LazyRow(
@@ -432,7 +437,7 @@ fun CreatorStoryBar(
         // Community Creators
         items(creators, key = { it.id }) { creator ->
             val creatorStory = remember(stories, creator.id) {
-                stories.firstOrNull { it.authorId == creator.id }
+                stories.firstOrNull { it.includesCreator(creator.id) }
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -702,9 +707,12 @@ fun PostCard(
     onShareClick: () -> Unit,
     onRepostClick: () -> Unit = {},
     onCreatorClick: () -> Unit,
+    onCollaboratorClick: (String) -> Unit = { onCreatorClick() },
     onMentionClick: (String) -> Unit = {},
     onReport: () -> Unit,
-    onToggleFan: () -> Unit
+    onToggleFan: () -> Unit,
+    onEditPost: (() -> Unit)? = null,
+    onDeletePost: (() -> Unit)? = null
 ) {
     val likeScale by animateFloatAsState(
         targetValue = if (post.isLiked) 1.25f else 1.0f,
@@ -806,67 +814,78 @@ fun PostCard(
             }
 
             // Post Header
+            var showPostOptionsMenu by remember { mutableStateOf(false) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clickable { onCreatorClick() }
-                        .weight(1f)
-                ) {
-                    UserAvatar(
-                        user = User(
-                            id = post.authorId,
-                            name = post.authorName,
-                            username = post.authorUsername,
-                            bio = "",
-                            fansCount = 0,
-                            friendsCount = 0,
-                            postsCount = 0,
-                            videosCount = 0,
-                            totalReach = 0,
-                            streakDays = 0,
-                            vipStarActive = post.authorHasVipStar,
-                            isDeveloper = post.authorHasDeveloperBadge || post.authorId == "user_akash_dev",
-                            isCreator = post.authorHasCreatorBadge || post.authorId == "user_akash_dev"
-                        ),
-                        size = 42.dp
+                if (post.isSharedCollaboration) {
+                    CollaboratorHeaderRow(
+                        post = post,
+                        onCreatorClick = onCollaboratorClick,
+                        darkSurface = false,
+                        showBadge = true,
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = post.authorName,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.5.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            if (post.authorHasVipStar || post.authorId == "user_akash_dev") {
-                                Spacer(modifier = Modifier.width(5.dp))
-                                VerifiedBadge(size = 14.dp)
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = post.authorUsername,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = " • ${post.timestampText}",
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (post.privacy != PostPrivacy.PUBLIC) {
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clickable { onCreatorClick() }
+                            .weight(1f)
+                    ) {
+                        UserAvatar(
+                            user = User(
+                                id = post.authorId,
+                                name = post.authorName,
+                                username = post.authorUsername,
+                                bio = "",
+                                fansCount = 0,
+                                friendsCount = 0,
+                                postsCount = 0,
+                                videosCount = 0,
+                                totalReach = 0,
+                                streakDays = 0,
+                                vipStarActive = post.authorHasVipStar,
+                                isDeveloper = post.authorHasDeveloperBadge || post.authorId == "user_akash_dev",
+                                isCreator = post.authorHasCreatorBadge || post.authorId == "user_akash_dev"
+                            ),
+                            size = 42.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = if (post.privacy == PostPrivacy.CLOSE_FRIENDS) " • Close Friends" else " • Friends",
-                                    fontSize = 11.sp,
+                                    text = post.authorName,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (post.privacy == PostPrivacy.CLOSE_FRIENDS) FriendEmerald else ReachCyanGlow
+                                    fontSize = 14.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
+                                if (post.authorHasVipStar || post.authorId == "user_akash_dev") {
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    VerifiedBadge(size = 14.dp)
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = post.authorUsername,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = " • ${post.timestampText}",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (post.privacy != PostPrivacy.PUBLIC) {
+                                    Text(
+                                        text = if (post.privacy == PostPrivacy.CLOSE_FRIENDS) " • Close Friends" else " • Friends",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (post.privacy == PostPrivacy.CLOSE_FRIENDS) FriendEmerald else ReachCyanGlow
+                                    )
+                                }
                             }
                         }
                     }
@@ -880,7 +899,7 @@ fun PostCard(
                     ) {
                         Text(
                             text = when (post.type) {
-                                PostType.PHOTO -> "Photo"
+                                PostType.PHOTO -> if (post.effectiveMediaUris.size > 1) "Carousel" else "Photo"
                                 PostType.VIDEO -> "Video"
                                 PostType.STAR_CLIP -> "StarClip"
                                 PostType.REEL -> "Reel"
@@ -893,12 +912,60 @@ fun PostCard(
                         )
                     }
 
-                    IconButton(onClick = onReport) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Options",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Box {
+                        IconButton(
+                            onClick = {
+                                if (currentUserId == post.authorId && (onEditPost != null || onDeletePost != null)) {
+                                    showPostOptionsMenu = true
+                                } else {
+                                    onReport()
+                                }
+                            },
+                            modifier = Modifier.testTag("post_options_button_${post.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Options",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showPostOptionsMenu,
+                            onDismissRequest = { showPostOptionsMenu = false }
+                        ) {
+                            if (onEditPost != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Edit & Collaborators") },
+                                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                    onClick = {
+                                        showPostOptionsMenu = false
+                                        onEditPost()
+                                    },
+                                    modifier = Modifier.testTag("post_menu_edit_${post.id}")
+                                )
+                            }
+                            if (onDeletePost != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Delete Post", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                    },
+                                    onClick = {
+                                        showPostOptionsMenu = false
+                                        onDeletePost()
+                                    },
+                                    modifier = Modifier.testTag("post_menu_delete_${post.id}")
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Report Post") },
+                                leadingIcon = { Icon(Icons.Filled.Flag, contentDescription = null) },
+                                onClick = {
+                                    showPostOptionsMenu = false
+                                    onReport()
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -925,6 +992,13 @@ fun PostCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 200.dp, max = 320.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            } else if (post.type == PostType.PHOTO && post.effectiveMediaUris.size > 1) {
+                CarouselMediaPager(
+                    mediaUris = post.effectiveMediaUris,
+                    height = 260.dp,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(10.dp))
             } else if (!post.mediaUri.isNullOrBlank()) {

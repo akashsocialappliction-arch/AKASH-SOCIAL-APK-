@@ -37,6 +37,7 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.*
+import com.example.ui.components.CollaboratorPickerSheet
 import com.example.ui.theme.*
 import kotlin.math.roundToInt
 
@@ -77,6 +78,21 @@ fun StoryStudioScreen(
         audioTrack: AudioTrack?
     ) -> Unit,
     onClose: () -> Unit,
+    isRegisteredUser: Boolean = !currentUser.isGuest,
+    collaboratorCandidatesProvider: (String) -> List<User> = { emptyList() },
+    onPublishStoryWithCollabs: ((
+        caption: String,
+        mediaUri: String?,
+        mediaRes: Int?,
+        durationSeconds: Int,
+        audioTrack: AudioTrack?,
+        audience: StoryAudience,
+        textOverlays: List<StoryTextOverlay>,
+        musicVolume: Float,
+        originalAudioVolume: Float,
+        isOriginalMuted: Boolean,
+        invitedCollaboratorIds: List<String>
+    ) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -94,6 +110,10 @@ fun StoryStudioScreen(
 
     // Audience state
     var selectedAudience by remember { mutableStateOf(StoryAudience.FANS_FRIENDS) }
+
+    // Collaboration state
+    var selectedStoryCollaborators by remember { mutableStateOf<List<User>>(emptyList()) }
+    var isCollabPickerOpen by remember { mutableStateOf(false) }
 
     // Text Overlays with Undo / Redo history
     var textOverlays by remember { mutableStateOf<List<StoryTextOverlay>>(emptyList()) }
@@ -417,6 +437,23 @@ fun StoryStudioScreen(
                     )
                 }
 
+                // Collaboration Invite Button
+                IconButton(
+                    onClick = { isCollabPickerOpen = true },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (selectedStoryCollaborators.isNotEmpty()) StarPrimary else Color.Black.copy(alpha = 0.45f))
+                        .testTag("story_add_collaboration_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Handshake,
+                        contentDescription = "Invite Story Collaborator",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 // Audio Volume & Mute Controls Button
                 IconButton(
                     onClick = { isAudioDrawerOpen = true },
@@ -531,20 +568,47 @@ fun StoryStudioScreen(
                     Text("Save Draft", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
 
+                if (selectedStoryCollaborators.isNotEmpty()) {
+                    Text(
+                        text = "Collab: " + selectedStoryCollaborators.joinToString(", ") { "@${it.displayUsername}" },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ReachCyanGlow,
+                        modifier = Modifier.padding(bottom = 2.dp)
+                    )
+                }
+
                 Button(
                     onClick = {
-                        onPublishStory(
-                            captionText,
-                            mediaUri,
-                            if (mediaUri == null) R.drawable.post_artwork else null,
-                            mediaDuration,
-                            selectedMusic,
-                            selectedAudience,
-                            textOverlays,
-                            musicVolume,
-                            originalAudioVolume,
-                            isOriginalMuted
-                        )
+                        val resolvedRes = if (mediaUri == null) R.drawable.post_artwork else null
+                        if (onPublishStoryWithCollabs != null) {
+                            onPublishStoryWithCollabs(
+                                captionText,
+                                mediaUri,
+                                resolvedRes,
+                                mediaDuration,
+                                selectedMusic,
+                                selectedAudience,
+                                textOverlays,
+                                musicVolume,
+                                originalAudioVolume,
+                                isOriginalMuted,
+                                selectedStoryCollaborators.map { it.id }
+                            )
+                        } else {
+                            onPublishStory(
+                                captionText,
+                                mediaUri,
+                                resolvedRes,
+                                mediaDuration,
+                                selectedMusic,
+                                selectedAudience,
+                                textOverlays,
+                                musicVolume,
+                                originalAudioVolume,
+                                isOriginalMuted
+                            )
+                        }
                     },
                     modifier = Modifier
                         .weight(1.4f)
@@ -623,6 +687,24 @@ fun StoryStudioScreen(
                     isAudioDrawerOpen = false
                 },
                 onDismiss = { isAudioDrawerOpen = false }
+            )
+        }
+
+        if (isCollabPickerOpen) {
+            CollaboratorPickerSheet(
+                title = "Add Story Collaboration",
+                isRegisteredUser = isRegisteredUser,
+                candidatesProvider = collaboratorCandidatesProvider,
+                selectedOrPendingIds = selectedStoryCollaborators.map { it.id }.toSet(),
+                onInviteOrSelect = { creator ->
+                    val exists = selectedStoryCollaborators.any { it.id == creator.id }
+                    selectedStoryCollaborators = if (exists) {
+                        selectedStoryCollaborators.filterNot { it.id == creator.id }
+                    } else {
+                        selectedStoryCollaborators + creator
+                    }
+                },
+                onDismiss = { isCollabPickerOpen = false }
             )
         }
     }

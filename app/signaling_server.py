@@ -1439,6 +1439,7 @@ async def handle_client(reader, writer):
                 "type": "STORY",
                 "caption": body.get("caption", ""),
                 "mediaUri": body.get("mediaUri"),
+                "mediaUris": body.get("mediaUris", []),
                 "mediaRes": body.get("mediaRes"),
                 "audioTrack": body.get("audioTrack"),
                 "videoDurationSeconds": int(body.get("videoDurationSeconds", 0)),
@@ -1448,6 +1449,8 @@ async def handle_client(reader, writer):
                 "commentsCount": 0,
                 "sharesCount": 0,
                 "savesCount": 0,
+                "collaborators": body.get("collaborators", []),
+                "pendingCollaborationInvites": body.get("pendingCollaborationInvites", []),
                 "timestampMs": now_ms,
                 "timestampText": "Just now",
                 "storyAudience": body.get("storyAudience", "FANS_FRIENDS"),
@@ -1459,15 +1462,18 @@ async def handle_client(reader, writer):
                 "storyExpiresAtMs": expires_at_ms
             }
             stories = load_json(STORIES_DB_FILE, [])
+            stories = [s for s in stories if s.get("id") != story_id]
             stories.insert(0, story_obj)
             save_json(STORIES_DB_FILE, stories)
             send_json_response(writer, {"status": "ok", "story": story_obj})
             return
 
         if "GET /api/stories" in req_str:
-            viewer_id = parse_query_param(req_str, "viewerId")
+            viewer_id = parse_query_param(req_str, "viewerId") or headers.get("x-user-id", "")
             stories = load_json(STORIES_DB_FILE, [])
             blocks_db = load_json(BLOCKS_DB_FILE, {})
+            privacy_db = load_json(PRIVACY_DB_FILE, {})
+            users = get_registered_users()
             now_ms = int(time.time() * 1000)
 
             valid_stories = []
@@ -1476,16 +1482,22 @@ async def handle_client(reader, writer):
                 if exp > 0 and now_ms > exp:
                     continue
                 author_id = s.get("authorId")
-                if viewer_id and (viewer_id in blocks_db.get(author_id, []) or author_id in blocks_db.get(viewer_id, [])):
+                collab_ids = [c.get("userId", "") for c in (s.get("collaborators") or []) if isinstance(c, dict)]
+                creator_ids = [cid for cid in ([author_id] + collab_ids) if cid]
+                if viewer_id and any(viewer_id in blocks_db.get(cid, []) or cid in blocks_db.get(viewer_id, []) for cid in creator_ids):
+                    continue
+                if viewer_id and any(viewer_id in privacy_db.get(cid, {}).get("restrictedUserIds", []) for cid in creator_ids):
                     continue
                 aud = s.get("storyAudience", "FANS_FRIENDS")
                 if aud == "PRIVATE":
-                    if viewer_id == author_id:
+                    if viewer_id in creator_ids:
                         valid_stories.append(s)
-                elif aud == "FANS_FRIENDS":
-                    valid_stories.append(s)
                 else:
-                    valid_stories.append(s)
+                    priv_mapped = "CLOSE_FRIENDS" if aud == "CLOSE_FRIENDS" else "PUBLIC"
+                    pseudo_post = dict(s)
+                    pseudo_post["privacy"] = priv_mapped
+                    if platform_engine.can_viewer_see_post(viewer_id, pseudo_post, users_list=users, blocks_db=blocks_db, privacy_db=privacy_db):
+                        valid_stories.append(s)
 
             send_json_response(writer, {"status": "ok", "stories": valid_stories})
             return
@@ -1643,11 +1655,47 @@ async def handle_client(reader, writer):
             writer.close()
             return
 
-        # 20. Posts & Reels Persistence API (with PostPrivacy: PUBLIC, PRIVATE, CLOSE_FRIENDS)
+        # 20. Posts, Reels & Canonical Shared Engagement API
         if early_method == "POST" and early_path == "/api/posts":
             body = await read_json_body(reader, headers)
             res = platform_engine.create_or_update_post(body)
             send_json_response(writer, res)
+            return
+
+        if early_method == "POST" and early_path == "/api/posts/edit":
+            try:
+                body = await read_json_body(reader, headers)
+                caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId") or body.get("authorId", ""))
+                res = platform_engine.edit_post(caller_id, body)
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
+        if early_method == "POST" and early_path == "/api/posts/delete":
+            try:
+                body = await read_json_body(reader, headers)
+                caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                res = platform_engine.delete_post(caller_id, str(body.get("postId") or body.get("id") or "").strip())
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
+        if early_method == "POST" and early_path == "/api/posts/engage":
+            try:
+                body = await read_json_body(reader, headers)
+                caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                res = platform_engine.engage_post(caller_id, body)
+                for notif in res.get("notifications", []):
+                    rec_id = notif.get("recipientUserId")
+                    if rec_id in connected_sockets:
+                        ws_payload = dict(notif)
+                        ws_payload["eventType"] = "POST_ENGAGEMENT"
+                        asyncio.create_task(connected_sockets[rec_id].send_text(json.dumps(ws_payload)))
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
             return
 
         if early_method == "GET" and early_path == "/api/posts":
@@ -1663,6 +1711,72 @@ async def handle_client(reader, writer):
             except PlatformEngineError as pe:
                 send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
             return
+
+        # 20A. Creator Collaboration System API
+        if early_path.startswith("/api/collaborations"):
+            try:
+                if early_method == "GET" and early_path == "/api/collaborations/creators/search":
+                    caller_id = platform_engine.extract_verified_user_id(headers, parse_query_param(req_str, "userId"))
+                    query = parse_query_param(req_str, "q") or parse_query_param(req_str, "query")
+                    send_json_response(writer, platform_engine.search_creators(caller_id, query))
+                    return
+
+                if early_method == "POST" and early_path == "/api/collaborations/invite":
+                    body = await read_json_body(reader, headers)
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId") or body.get("originalCreatorId", ""))
+                    res = platform_engine.invite_collaborator(caller_id, body)
+                    notif = res.get("notification")
+                    if notif and notif.get("recipientUserId") in connected_sockets:
+                        ws_payload = dict(notif)
+                        ws_payload["eventType"] = "COLLAB_INVITE"
+                        asyncio.create_task(connected_sockets[notif["recipientUserId"]].send_text(json.dumps(ws_payload)))
+                    send_json_response(writer, res)
+                    return
+
+                if early_method == "POST" and early_path == "/api/collaborations/respond":
+                    body = await read_json_body(reader, headers)
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    res = platform_engine.respond_to_collaboration(caller_id, body)
+                    notif = res.get("notification")
+                    if notif and notif.get("recipientUserId") in connected_sockets:
+                        ws_payload = dict(notif)
+                        ws_payload["eventType"] = notif.get("type", "COLLAB_RESPONSE")
+                        asyncio.create_task(connected_sockets[notif["recipientUserId"]].send_text(json.dumps(ws_payload)))
+                    send_json_response(writer, res)
+                    return
+
+                if early_method == "POST" and early_path == "/api/collaborations/cancel":
+                    body = await read_json_body(reader, headers)
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    res = platform_engine.cancel_collaboration_invite(caller_id, body)
+                    collab = res.get("collaboration") or {}
+                    rec_id = collab.get("invitedCreatorId")
+                    if rec_id in connected_sockets:
+                        ws_payload = {"eventType": "COLLAB_CANCELLED", "collaboration": collab}
+                        asyncio.create_task(connected_sockets[rec_id].send_text(json.dumps(ws_payload)))
+                    send_json_response(writer, res)
+                    return
+
+                if early_method == "POST" and early_path == "/api/collaborations/leave":
+                    body = await read_json_body(reader, headers)
+                    caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                    res = platform_engine.leave_collaboration(caller_id, body)
+                    notif = res.get("notification")
+                    if notif and notif.get("recipientUserId") in connected_sockets:
+                        ws_payload = dict(notif)
+                        ws_payload["eventType"] = "COLLAB_LEFT"
+                        asyncio.create_task(connected_sockets[notif["recipientUserId"]].send_text(json.dumps(ws_payload)))
+                    send_json_response(writer, res)
+                    return
+
+                if early_method == "GET" and early_path == "/api/collaborations/list":
+                    caller_id = platform_engine.extract_verified_user_id(headers, parse_query_param(req_str, "userId"))
+                    bucket = parse_query_param(req_str, "filter") or "ALL"
+                    send_json_response(writer, platform_engine.list_collaborations(caller_id, bucket))
+                    return
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+                return
 
         # 20B. Group Chats API (membership + creator/admin RBAC + media + sharedPostId)
         if early_path.startswith("/api/groups"):

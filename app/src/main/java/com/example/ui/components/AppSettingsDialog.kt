@@ -46,7 +46,8 @@ fun AppSettingsDialog(
     onRequestNotificationPermission: () -> Unit = {},
     privacySettings: UserPrivacySettings = UserPrivacySettings(),
     onUpdatePrivacySettings: (UserPrivacySettings) -> Unit = {},
-    onOpenBlockedAccounts: () -> Unit = {}
+    onOpenBlockedAccounts: () -> Unit = {},
+    onOpenCollaborationsHub: (() -> Unit)? = null
 ) {
     var popupsEnabled by remember { mutableStateOf(isCommunityPopupsEnabled) }
     var selectedFreq by remember { mutableStateOf(if (communityFrequency == CommunityPopupsFrequency.OFF) CommunityPopupsFrequency.NORMAL else communityFrequency) }
@@ -613,6 +614,53 @@ fun AppSettingsDialog(
                                 modifier = Modifier.testTag("settings_open_tour_button")
                             ) {
                                 Text("View Tour", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // Section 3.6: Creator Collaborations (50/50)
+                if (onOpenCollaborationsHub != null) {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.Handshake, contentDescription = null, tint = StarPrimaryLight, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Creator Collaborations",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                                Text(
+                                    text = "Manage 50/50 invites, co-authored posts, and shared reels",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenCollaborationsHub()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_open_collaborations_button")
+                            ) {
+                                Text("Manage", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

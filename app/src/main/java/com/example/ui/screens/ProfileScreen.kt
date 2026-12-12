@@ -75,6 +75,12 @@ fun ProfileScreen(
     onOpenPremium: (() -> Unit)? = null,
     achievements: List<AchievementItem> = emptyList(),
     onClaimAchievement: ((String) -> Unit)? = null,
+    collaborations: List<PostCollaboration> = emptyList(),
+    onOpenCollaborationsHub: (() -> Unit)? = null,
+    onLeaveCollaboration: ((String) -> Unit)? = null,
+    onEditPost: ((Post) -> Unit)? = null,
+    onDeletePost: ((String) -> Unit)? = null,
+    onCreatorClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableStateOf("Posts") } // "Posts", "Clips", "Milestones", "Analytics"
@@ -83,6 +89,7 @@ fun ProfileScreen(
     var isCreateAccountOpen by remember { mutableStateOf(false) }
     var isLogoutConfirmationOpen by remember { mutableStateOf(false) }
     var showPremiumDetailsDialog by remember { mutableStateOf(false) }
+    var leaveConfirmCollab by remember { mutableStateOf<PostCollaboration?>(null) }
     val context = LocalContext.current
 
     if (isLoading) {
@@ -797,6 +804,31 @@ fun ProfileScreen(
                                 }
                             }
 
+                            if (onOpenCollaborationsHub != null) {
+                                val pendingCollabCount = remember(collaborations, user.id) {
+                                    collaborations.count {
+                                        it.status == CollaborationStatus.PENDING &&
+                                            (it.invitedCreatorId == user.id || it.originalCreatorId == user.id)
+                                    }
+                                }
+                                FilledTonalButton(
+                                    onClick = onOpenCollaborationsHub,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profile_collaborations_button")
+                                ) {
+                                    Icon(Icons.Filled.Handshake, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (pendingCollabCount > 0) "Collaborations ($pendingCollabCount Pending)" else "Collaborations Hub",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
                             if (user.isGuest) {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
@@ -1173,30 +1205,62 @@ fun ProfileScreen(
                 }
             }
         } else {
-            items(filteredPosts) { post ->
+            items(filteredPosts, key = { it.id }) { post ->
+                val matchingAcceptedCollab = remember(collaborations, post.id, user.id) {
+                    collaborations.firstOrNull {
+                        it.contentId == post.id &&
+                            it.invitedCreatorId == user.id &&
+                            it.status == CollaborationStatus.ACCEPTED
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_post_card_${post.id}")
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
+                        if (post.isSharedCollaboration) {
+                            CollaboratorHeaderRow(
+                                post = post,
+                                onCreatorClick = { cid -> onCreatorClick?.invoke(cid) },
+                                darkSurface = false,
+                                showBadge = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = post.type.name.replace('_', ' '),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        text = if (post.effectiveMediaUris.size > 1 && post.type == PostType.PHOTO) {
+                                            "CAROUSEL (${post.effectiveMediaUris.size})"
+                                        } else {
+                                            post.type.name.replace('_', ' ')
+                                        },
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                                if (post.isSharedCollaboration) {
+                                    CollabAttributionBadge(compact = true)
+                                }
                             }
                             ReachBadge(reach = post.reachCount)
                         }
@@ -1235,21 +1299,96 @@ fun ProfileScreen(
                             IconButton(
                                 onClick = { sharePostExternally(context, post) },
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(48.dp)
                                     .testTag("share_profile_post_${post.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Share,
                                     contentDescription = "Share",
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
+                            }
+                        }
+                        if (isCurrentUser) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (post.authorId == user.id && onEditPost != null) {
+                                    TextButton(
+                                        onClick = { onEditPost(post) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_edit_post_${post.id}")
+                                    ) {
+                                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Edit & Collabs", fontSize = 12.sp)
+                                    }
+                                }
+                                if (post.authorId != user.id && matchingAcceptedCollab != null && onLeaveCollaboration != null) {
+                                    TextButton(
+                                        onClick = { leaveConfirmCollab = matchingAcceptedCollab },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_leave_collab_${post.id}")
+                                    ) {
+                                        Icon(Icons.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Leave Collab", fontSize = 12.sp)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    leaveConfirmCollab?.let { target ->
+        AlertDialog(
+            onDismissRequest = { leaveConfirmCollab = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.ExitToApp,
+                    contentDescription = "Leave collaboration",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Leave Collaboration?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "Removing yourself from this collaboration removes your attribution and hides this post from your profile, while keeping the original post intact on @${target.originalCreatorUsername}'s profile.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onLeaveCollaboration?.invoke(target.id)
+                        leaveConfirmCollab = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("profile_confirm_leave_collab")
+                ) {
+                    Text("Leave Collaboration", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { leaveConfirmCollab = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (isLogoutConfirmationOpen) {

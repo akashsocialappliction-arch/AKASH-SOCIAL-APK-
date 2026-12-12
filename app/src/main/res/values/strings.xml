@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">AKASH SOCIAL NAGOD</string>
+    <string name="collab_badge_50_50">50/50 Collab</string>
+    <string name="collab_add_action">Add Collaboration</string>
+    <string name="collab_hub_title">Collaborations</string>
+    <string name="collab_leave_title">Leave Collaboration?</string>
+    <string name="collab_guest_required">Sign in with a registered creator account to invite or accept collaborations.</string>
 </resources>

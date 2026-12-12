@@ -86,6 +86,15 @@ fun ReelsScreen(
     videoRepository: VideoMediaRepository? = null,
     importedVideo: ImportedVideoMedia? = null,
     videoUploadState: VideoUploadState = VideoUploadState.Idle,
+    isRegisteredUser: Boolean = !currentUser.isGuest,
+    collaboratorCandidatesProvider: (String) -> List<User> = { q ->
+        val clean = q.removePrefix("@").trim()
+        creators.filter {
+            it.id != currentUser.id && !it.isGuest &&
+                (clean.isEmpty() || it.displayUsername.contains(clean, ignoreCase = true) || it.name.contains(clean, ignoreCase = true))
+        }
+    },
+    onUploadReelWithCollabs: ((caption: String, videoUri: String?, audio: AudioTrack?, collaboratorIds: List<String>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -102,6 +111,8 @@ fun ReelsScreen(
     var isUploadDialogOpen by remember { mutableStateOf(false) }
     var pickedVideoUri by remember { mutableStateOf<Uri?>(null) }
     var uploadCaption by remember { mutableStateOf("") }
+    var selectedReelCollaborators by remember { mutableStateOf<List<User>>(emptyList()) }
+    var showReelCollabPicker by remember { mutableStateOf(false) }
 
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -187,6 +198,41 @@ fun ReelsScreen(
                         )
                     }
 
+                    OutlinedButton(
+                        onClick = { showReelCollabPicker = true },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("reel_add_collaboration_button")
+                    ) {
+                        Icon(Icons.Filled.Handshake, contentDescription = null, modifier = Modifier.size(16.dp), tint = ReachCyanGlow)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (selectedReelCollaborators.isEmpty()) {
+                                "Add Collaboration"
+                            } else {
+                                "Collaborators (${selectedReelCollaborators.size} invited)"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (selectedReelCollaborators.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            selectedReelCollaborators.forEach { cu ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = {
+                                        selectedReelCollaborators = selectedReelCollaborators.filterNot { it.id == cu.id }
+                                    },
+                                    label = { Text("@${cu.displayUsername} • Pending", fontSize = 11.sp) },
+                                    trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Remove collaborator", modifier = Modifier.size(14.dp)) }
+                                )
+                            }
+                        }
+                    }
+
                     if (selectedAudio != null) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -226,10 +272,16 @@ fun ReelsScreen(
                     onClick = {
                         val finalCaption = uploadCaption.ifBlank { "New Reel by @${currentUser.username} 🚀 #AkashSocial #Reels" }
                         val finalUri = importedVideo?.remoteMediaUrl ?: importedVideo?.localUri ?: pickedVideoUri?.toString()
-                        onUploadReel(finalCaption, finalUri, selectedAudio)
+                        val collabIds = selectedReelCollaborators.map { it.id }
+                        if (onUploadReelWithCollabs != null) {
+                            onUploadReelWithCollabs(finalCaption, finalUri, selectedAudio, collabIds)
+                        } else {
+                            onUploadReel(finalCaption, finalUri, selectedAudio)
+                        }
                         isUploadDialogOpen = false
                         pickedVideoUri = null
                         uploadCaption = ""
+                        selectedReelCollaborators = emptyList()
                     },
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = ReachCyan)
@@ -241,11 +293,30 @@ fun ReelsScreen(
                 TextButton(onClick = {
                     isUploadDialogOpen = false
                     pickedVideoUri = null
+                    selectedReelCollaborators = emptyList()
                     videoRepository?.clearImportedVideo()
                 }) {
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    if (showReelCollabPicker) {
+        CollaboratorPickerSheet(
+            title = "Add Reel Collaboration",
+            isRegisteredUser = isRegisteredUser,
+            candidatesProvider = collaboratorCandidatesProvider,
+            selectedOrPendingIds = selectedReelCollaborators.map { it.id }.toSet(),
+            onInviteOrSelect = { creator ->
+                val exists = selectedReelCollaborators.any { it.id == creator.id }
+                selectedReelCollaborators = if (exists) {
+                    selectedReelCollaborators.filterNot { it.id == creator.id }
+                } else {
+                    selectedReelCollaborators + creator
+                }
+            },
+            onDismiss = { showReelCollabPicker = false }
         )
     }
 
@@ -321,6 +392,7 @@ fun ReelsScreen(
                     onOpenComments = { activeCommentPostId = reel.id },
                     onShare = { activeShareReel = reel },
                     onCreatorClick = { onCreatorClick(reel.authorId) },
+                    onOpenCollaboratorProfile = onCreatorClick,
                     onMentionClick = onMentionClick,
                     onReport = { onReportReel?.invoke(reel.id) }
                 )
@@ -450,6 +522,7 @@ fun ReelPageItem(
     onOpenComments: () -> Unit,
     onShare: () -> Unit,
     onCreatorClick: () -> Unit,
+    onOpenCollaboratorProfile: (String) -> Unit = { onCreatorClick() },
     onMentionClick: (String) -> Unit = {},
     onReport: (() -> Unit)? = null
 ) {
@@ -878,20 +951,29 @@ fun ReelPageItem(
                 .padding(start = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Creator Name & Badges
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clickable { onCreatorClick() }
-            ) {
-                Text(
-                    text = "@${reel.authorUsername.removePrefix("@")}",
-                    fontWeight = FontWeight.Black,
-                    fontSize = 15.sp,
-                    color = Color.White
+            // Creator Name & 50/50 Collaboration Attribution
+            if (reel.isSharedCollaboration) {
+                CollaboratorHeaderRow(
+                    post = reel,
+                    onCreatorClick = onOpenCollaboratorProfile,
+                    darkSurface = true,
+                    showBadge = true
                 )
-                if (reel.authorHasVipStar || reel.authorId == "user_akash_dev") {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    VerifiedBadge(size = 14.dp)
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { onCreatorClick() }
+                ) {
+                    Text(
+                        text = "@${reel.authorUsername.removePrefix("@")}",
+                        fontWeight = FontWeight.Black,
+                        fontSize = 15.sp,
+                        color = Color.White
+                    )
+                    if (reel.authorHasVipStar || reel.authorId == "user_akash_dev") {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        VerifiedBadge(size = 14.dp)
+                    }
                 }
             }
 

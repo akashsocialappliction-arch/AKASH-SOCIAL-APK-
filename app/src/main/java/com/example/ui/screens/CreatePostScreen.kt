@@ -49,15 +49,20 @@ import com.example.camera.CameraEffectsRepository
 import com.example.media.VideoMediaRepository
 import com.example.media.VideoUploadState
 import com.example.model.AudioTrack
+import com.example.model.CreatePrefillData
 import com.example.model.CreatorAssistMode
 import com.example.model.CreatorSearchAssistResult
 import com.example.model.ImportedVideoMedia
 import com.example.model.PostPrivacy
 import com.example.model.PostType
 import com.example.model.User
+import com.example.ui.components.CarouselMediaPager
+import com.example.ui.components.CollabAttributionBadge
+import com.example.ui.components.CollaboratorPickerSheet
 import com.example.ui.components.DeviceVideoEditorCard
 import com.example.ui.components.HashtagSuggestionsCard
 import com.example.ui.components.MentionSuggestionsCard
+import com.example.ui.components.MiniCreatorAvatar
 import com.example.ui.components.SearchGroundingAttributionSection
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.extractActiveHashtagQuery
@@ -155,6 +160,23 @@ fun CreatePostScreen(
     creatorAssistState: CreatorSearchAssistResult = CreatorSearchAssistResult(),
     onRunCreatorAssist: (CreatorAssistMode, String, String, String) -> Unit = { _, _, _, _ -> },
     onClearCreatorAssist: () -> Unit = {},
+    isRegisteredUser: Boolean = !currentUser.isGuest,
+    collaboratorCandidatesProvider: (String) -> List<User> = { q ->
+        val clean = q.removePrefix("@").trim()
+        creators.filter {
+            it.id != currentUser.id && !it.isGuest &&
+                (clean.isEmpty() || it.displayUsername.contains(clean, ignoreCase = true) || it.name.contains(clean, ignoreCase = true))
+        }
+    },
+    prefillData: CreatePrefillData? = null,
+    onClearPrefill: () -> Unit = {},
+    onOpenCollaborationsHub: (() -> Unit)? = null,
+    onPublishFull: ((
+        PostType, String, List<String>, List<String>, Int?, Int, String?, List<String>, PostPrivacy, List<String>
+    ) -> Unit)? = null,
+    onSaveDraftFull: ((
+        PostType, String, List<String>, List<String>, Int?, Int, String?, List<String>, PostPrivacy, List<String>
+    ) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -173,20 +195,52 @@ fun CreatePostScreen(
     var creatorSearchQuery by remember { mutableStateOf("") }
     var isCreatorSearchExpanded by remember { mutableStateOf(false) }
 
-    // Media state across Photo, Video, and Vertical Short formats
+    // Creator Collaboration selections
+    var selectedCollaboratorUsers by remember { mutableStateOf<List<User>>(emptyList()) }
+    var showCollaboratorPicker by remember { mutableStateOf(false) }
+
+    // Media state across Photo, Multi-Photo Carousel, Video, and Vertical Short formats
     var selectedPhotoUri by remember { mutableStateOf<String?>(null) }
+    var selectedCarouselUris by remember { mutableStateOf<List<String>>(emptyList()) }
     var attachSampleArtwork by remember { mutableStateOf(false) }
     var isCameraPhotoCaptured by remember { mutableStateOf(false) }
     var isCameraOpen by remember { mutableStateOf(false) }
     var cameraMode by remember { mutableStateOf(CameraMode.REEL) }
     var recordedVideoDuration by remember { mutableStateOf<Int?>(null) }
 
-    // Zero-permission Photo Picker for Feed Photos
+    LaunchedEffect(prefillData) {
+        if (prefillData != null) {
+            selectedType = prefillData.type
+            if (prefillData.caption.isNotBlank()) captionText = prefillData.caption
+            if (prefillData.mediaUris.isNotEmpty()) {
+                selectedCarouselUris = prefillData.mediaUris
+                selectedPhotoUri = prefillData.mediaUris.firstOrNull()
+            }
+            onClearPrefill()
+        }
+    }
+
+    // Zero-permission Photo Picker (supports multi-photo carousel selection)
+    val multiPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val newStrings = uris.map { it.toString() }
+            val merged = (selectedCarouselUris + newStrings).distinct()
+            selectedCarouselUris = merged
+            selectedPhotoUri = merged.firstOrNull()
+            attachSampleArtwork = false
+            isCameraPhotoCaptured = false
+        }
+    }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            selectedPhotoUri = uri.toString()
+            val str = uri.toString()
+            selectedPhotoUri = str
+            selectedCarouselUris = listOf(str)
             attachSampleArtwork = false
             isCameraPhotoCaptured = false
         }
@@ -255,7 +309,7 @@ fun CreatePostScreen(
         CREATION_FORMATS.first { it.type == selectedType }
     }
 
-    val hasAttachedPhoto = selectedPhotoUri != null || attachSampleArtwork || isCameraPhotoCaptured
+    val hasAttachedPhoto = selectedCarouselUris.isNotEmpty() || selectedPhotoUri != null || attachSampleArtwork || isCameraPhotoCaptured
     val hasAttachedVideo = importedVideo != null || recordedVideoDuration != null
     val hasMediaReady = if (selectedType == PostType.PHOTO) hasAttachedPhoto else hasAttachedVideo
 
@@ -484,7 +538,43 @@ fun CreatePostScreen(
                     ) { isPhotoMode ->
                         if (isPhotoMode) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (selectedPhotoUri != null || attachSampleArtwork || isCameraPhotoCaptured) {
+                                if (selectedCarouselUris.size > 1) {
+                                    CarouselMediaPager(
+                                        mediaUris = selectedCarouselUris,
+                                        height = 220.dp
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(selectedCarouselUris) { uriStr ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(64.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                                            ) {
+                                                AsyncImage(
+                                                    model = uriStr,
+                                                    contentDescription = "Carousel photo item",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                IconButton(
+                                                    onClick = {
+                                                        val updated = selectedCarouselUris.filterNot { it == uriStr }
+                                                        selectedCarouselUris = updated
+                                                        selectedPhotoUri = updated.firstOrNull()
+                                                    },
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(22.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.65f))
+                                                ) {
+                                                    Icon(Icons.Filled.Close, contentDescription = "Remove slide", tint = Color.White, modifier = Modifier.size(12.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if (selectedPhotoUri != null || attachSampleArtwork || isCameraPhotoCaptured) {
                                     // Live Photo Preview Frame
                                     Box(
                                         modifier = Modifier
@@ -540,6 +630,7 @@ fun CreatePostScreen(
                                         IconButton(
                                             onClick = {
                                                 selectedPhotoUri = null
+                                                selectedCarouselUris = emptyList()
                                                 attachSampleArtwork = false
                                                 isCameraPhotoCaptured = false
                                             },
@@ -555,14 +646,14 @@ fun CreatePostScreen(
                                     }
                                 }
 
-                                // 1-tap Photo Source Actions
+                                // 1-tap Photo & Carousel Source Actions
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     FilledTonalButton(
                                         onClick = {
-                                            photoPickerLauncher.launch(
+                                            multiPhotoPickerLauncher.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                             )
                                         },
@@ -575,8 +666,8 @@ fun CreatePostScreen(
                                         Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = if (selectedPhotoUri != null) "Change" else "Gallery",
-                                            fontSize = 12.5.sp,
+                                            text = if (selectedCarouselUris.isNotEmpty()) "+ Photos (${selectedCarouselUris.size})" else "Photos",
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1
                                         )
@@ -595,7 +686,7 @@ fun CreatePostScreen(
                                     ) {
                                         Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Camera", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        Text("Camera", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }
 
                                     Surface(
@@ -610,7 +701,10 @@ fun CreatePostScreen(
                                             .clip(RoundedCornerShape(12.dp))
                                             .clickable {
                                                 attachSampleArtwork = !attachSampleArtwork
-                                                if (attachSampleArtwork) selectedPhotoUri = null
+                                                if (attachSampleArtwork) {
+                                                    selectedPhotoUri = null
+                                                    selectedCarouselUris = emptyList()
+                                                }
                                             }
                                             .testTag("attach_artwork_checkbox")
                                     ) {
@@ -1411,6 +1505,119 @@ fun CreatePostScreen(
                     )
                 }
             }
+
+            // 5c. 50/50 Creator Collaboration Card
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    0.85.dp,
+                    if (selectedCollaboratorUsers.isNotEmpty()) StarPrimaryLight.copy(alpha = 0.65f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("create_post_collaboration_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Creator Collaboration",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                CollabAttributionBadge(compact = true)
+                            }
+                            Text(
+                                text = "Co-author 50/50 with another registered creator across feeds & profiles",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (onOpenCollaborationsHub != null) {
+                            TextButton(
+                                onClick = onOpenCollaborationsHub,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("create_post_manage_collabs_button")
+                            ) {
+                                Text("Manage", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (selectedCollaboratorUsers.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(selectedCollaboratorUsers, key = { it.id }) { collabUser ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = {
+                                        selectedCollaboratorUsers = selectedCollaboratorUsers.filterNot { it.id == collabUser.id }
+                                    },
+                                    avatar = {
+                                        MiniCreatorAvatar(
+                                            name = collabUser.name,
+                                            avatarUri = collabUser.avatarUri,
+                                            size = 24.dp
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "@${collabUser.displayUsername} • Invite Pending",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove collaborator ${collabUser.name}",
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("selected_collab_chip_${collabUser.id}")
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { showCollaboratorPicker = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("add_collaboration_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Handshake,
+                            contentDescription = "Add Collaboration",
+                            tint = StarPrimaryLight,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (selectedCollaboratorUsers.isEmpty()) {
+                                "Add Collaboration / Invite Collaborator"
+                            } else {
+                                "Add More Collaborators (${selectedCollaboratorUsers.size} invited)"
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
         }
 
         // 6. Pinned Bottom Action Dock (Minimal-Step One-Tap Publish & Draft)
@@ -1469,7 +1676,7 @@ fun CreatePostScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (onSaveDraft != null || onSaveDraftWithMedia != null) {
+                        if (onSaveDraft != null || onSaveDraftWithMedia != null || onSaveDraftFull != null) {
                             OutlinedButton(
                                 onClick = {
                                     val finalCaption = if (captionText.isBlank()) "Untitled Draft" else captionText
@@ -1482,13 +1689,19 @@ fun CreatePostScreen(
                                     }
                                     val finalTags = collectFinalHashtags()
                                     val finalMentions = collectFinalMentions()
-                                    if (onSaveDraftWithPrivacy != null) {
+                                    val collabIds = selectedCollaboratorUsers.map { it.id }
+                                    val finalMediaUris = if (selectedCarouselUris.isNotEmpty()) selectedCarouselUris else listOfNotNull(selectedPhotoUri)
+                                    if (onSaveDraftFull != null) {
+                                        onSaveDraftFull(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, finalMediaUris, selectedPrivacy, collabIds)
+                                    } else if (onSaveDraftWithPrivacy != null) {
                                         onSaveDraftWithPrivacy(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, selectedPrivacy)
                                     } else if (onSaveDraftWithMedia != null) {
                                         onSaveDraftWithMedia(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri)
                                     } else {
                                         onSaveDraft?.invoke(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration)
                                     }
+                                    selectedCollaboratorUsers = emptyList()
+                                    selectedCarouselUris = emptyList()
                                 },
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -1523,13 +1736,19 @@ fun CreatePostScreen(
                                 }
                                 val finalTags = collectFinalHashtags()
                                 val finalMentions = collectFinalMentions()
-                                if (onPublishWithPrivacy != null) {
+                                val collabIds = selectedCollaboratorUsers.map { it.id }
+                                val finalMediaUris = if (selectedCarouselUris.isNotEmpty()) selectedCarouselUris else listOfNotNull(selectedPhotoUri)
+                                if (onPublishFull != null) {
+                                    onPublishFull(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, finalMediaUris, selectedPrivacy, collabIds)
+                                } else if (onPublishWithPrivacy != null) {
                                     onPublishWithPrivacy(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, selectedPrivacy)
                                 } else if (onPublishWithMedia != null) {
                                     onPublishWithMedia(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri)
                                 } else {
                                     onPublish(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration)
                                 }
+                                selectedCollaboratorUsers = emptyList()
+                                selectedCarouselUris = emptyList()
                             },
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = StarPrimary),
@@ -1552,6 +1771,24 @@ fun CreatePostScreen(
                 }
             }
         }
+    }
+
+    if (showCollaboratorPicker) {
+        CollaboratorPickerSheet(
+            title = "Add Collaboration",
+            isRegisteredUser = isRegisteredUser,
+            candidatesProvider = collaboratorCandidatesProvider,
+            selectedOrPendingIds = selectedCollaboratorUsers.map { it.id }.toSet(),
+            onInviteOrSelect = { creator ->
+                val exists = selectedCollaboratorUsers.any { it.id == creator.id }
+                selectedCollaboratorUsers = if (exists) {
+                    selectedCollaboratorUsers.filterNot { it.id == creator.id }
+                } else {
+                    selectedCollaboratorUsers + creator
+                }
+            },
+            onDismiss = { showCollaboratorPicker = false }
+        )
     }
 
     if (isEffectsStudioOpen) {

@@ -68,6 +68,8 @@ class SocialPlatformEngine:
         self.blocks_file = os.path.join(self.db_dir, "blocks_db.json")
         self.privacy_file = os.path.join(self.db_dir, "privacy_db.json")
         self.posts_file = os.path.join(self.db_dir, "posts_db.json")
+        self.collaborations_file = os.path.join(self.db_dir, "collaborations_db.json")
+        self.stories_file = os.path.join(self.db_dir, "stories_db.json")
         self.groups_file = os.path.join(self.db_dir, "groups_db.json")
         self.group_messages_file = os.path.join(self.db_dir, "group_messages_db.json")
         self.feedback_file = os.path.join(self.db_dir, "feedback_db.json")
@@ -639,7 +641,7 @@ class SocialPlatformEngine:
             self._save_json(self.privacy_file, privacy_db)
             return {"status": "ok", "userId": user_id, "closeFriendsIds": clean_ids}
 
-    # ----------------- POST PRIVACY & VISIBILITY -----------------
+    # ----------------- POST PRIVACY, VISIBILITY & COLLABORATIONS -----------------
 
     def normalize_post_privacy(self, raw_privacy):
         val = str(raw_privacy or "PUBLIC").strip().upper()
@@ -647,74 +649,745 @@ class SocialPlatformEngine:
             return val
         return "PUBLIC"
 
-    def can_viewer_see_post(self, viewer_id, post_obj, users_list=None, blocks_db=None):
+    def _post_all_creator_ids(self, post_obj):
+        ids = []
+        author_id = str((post_obj or {}).get("authorId") or "").strip()
+        if author_id:
+            ids.append(author_id)
+        for c in (post_obj or {}).get("collaborators") or []:
+            if isinstance(c, dict):
+                cid = str(c.get("userId") or "").strip()
+                if cid and cid not in ids:
+                    ids.append(cid)
+        return ids
+
+    def _is_user_private_account(self, user_id, user_obj, privacy_db):
+        if not user_id:
+            return False
+        if bool((privacy_db or {}).get(user_id, {}).get("isPrivateAccount", False)):
+            return True
+        if user_obj:
+            ps = user_obj.get("privacySettings") or {}
+            if bool(ps.get("isPrivateAccount", False)) or bool(user_obj.get("isPrivateAccount", False)):
+                return True
+        return False
+
+    def _is_blocked_or_restricted_between(self, uid_a, uid_b, blocks_db=None, privacy_db=None):
+        if not uid_a or not uid_b:
+            return False
+        blocks = blocks_db if blocks_db is not None else self._load_json(self.blocks_file, {})
+        if uid_a in blocks.get(uid_b, []) or uid_b in blocks.get(uid_a, []):
+            return True
+        priv = privacy_db if privacy_db is not None else self._load_json(self.privacy_file, {})
+        if uid_a in priv.get(uid_b, {}).get("restrictedUserIds", []) or uid_b in priv.get(uid_a, {}).get("restrictedUserIds", []):
+            return True
+        return False
+
+    def _require_registered_non_guest(self, user_id, users=None, err_msg="Registered non-guest account is required."):
+        uid = str(user_id or "").strip()
+        if not uid or uid.lower().startswith("guest_"):
+            raise PlatformEngineError(err_msg, status=403, code="GUEST_FORBIDDEN")
+        users_list = users if users is not None else self.get_users_raw()
+        user_obj = next((u for u in users_list if u.get("id") == uid), None)
+        if not user_obj:
+            raise PlatformEngineError("Creator account not found.", status=404, code="USER_NOT_FOUND")
+        if bool(user_obj.get("isGuest", False)):
+            raise PlatformEngineError(err_msg, status=403, code="GUEST_FORBIDDEN")
+        return user_obj
+
+    def _build_collaborator_summary(self, user_obj):
+        return {
+            "userId": user_obj.get("id", ""),
+            "name": user_obj.get("name", ""),
+            "username": str(user_obj.get("username", "")).lstrip("@"),
+            "avatarUrl": str(user_obj.get("avatarUrl") or ""),
+            "hasVipStar": bool(user_obj.get("isVip", False)),
+            "isVerified": bool(user_obj.get("isVerified", False) or user_obj.get("isOwner", False)),
+        }
+
+    def can_viewer_see_post(self, viewer_id, post_obj, users_list=None, blocks_db=None, privacy_db=None):
         if not post_obj:
             return False
-        author_id = post_obj.get("authorId", "")
+        author_id = str(post_obj.get("authorId") or "").strip()
+        creator_ids = self._post_all_creator_ids(post_obj)
         blocks = blocks_db if blocks_db is not None else self._load_json(self.blocks_file, {})
-        if viewer_id and (viewer_id in blocks.get(author_id, []) or author_id in blocks.get(viewer_id, [])):
-            return False
-        if viewer_id and viewer_id == author_id:
+        priv = privacy_db if privacy_db is not None else self._load_json(self.privacy_file, {})
+
+        if viewer_id:
+            for cid in creator_ids:
+                if viewer_id in blocks.get(cid, []) or cid in blocks.get(viewer_id, []):
+                    return False
+                if viewer_id in priv.get(cid, {}).get("restrictedUserIds", []):
+                    return False
+
+        if viewer_id and viewer_id in creator_ids:
             return True
 
+        users = users_list if users_list is not None else self.get_users_raw()
+        users_by_id = {u.get("id"): u for u in users if u.get("id")}
+        author = users_by_id.get(author_id)
+        viewer = users_by_id.get(viewer_id) if viewer_id else None
+        viewer_friends = set((viewer or {}).get("friendIds", []))
+
         privacy = self.normalize_post_privacy(post_obj.get("privacy"))
+
+        # Check private accounts across all creators so collaborations never expose private-account content publicly
+        private_creator_ids = [
+            cid for cid in creator_ids
+            if self._is_user_private_account(cid, users_by_id.get(cid), priv)
+        ]
+        if private_creator_ids:
+            if not viewer_id:
+                return False
+            for pcid in private_creator_ids:
+                pc_friends = set((users_by_id.get(pcid) or {}).get("friendIds", []))
+                if (viewer_id not in pc_friends) and (pcid not in viewer_friends):
+                    return False
+
         if privacy == "PUBLIC":
             return True
 
         if not viewer_id:
             return False
 
-        users = users_list if users_list is not None else self.get_users_raw()
-        author = next((u for u in users if u.get("id") == author_id), None)
-        viewer = next((u for u in users if u.get("id") == viewer_id), None)
-
         if privacy == "CLOSE_FRIENDS":
             cf = (author or {}).get("closeFriendsIds", [])
             if not cf:
-                privacy_db = self._load_json(self.privacy_file, {})
-                cf = privacy_db.get(author_id, {}).get("closeFriendsIds", [])
+                cf = priv.get(author_id, {}).get("closeFriendsIds", [])
             return viewer_id in cf
 
         if privacy == "PRIVATE":
             author_friends = set((author or {}).get("friendIds", []))
-            viewer_friends = set((viewer or {}).get("friendIds", []))
             return (viewer_id in author_friends) or (author_id in viewer_friends)
 
         return False
 
+    def _normalize_post_record(self, body, existing=None):
+        base = dict(existing or {})
+        post_id = str(body.get("id") or base.get("id") or f"post_{self.now_ms()}").strip()
+        raw_media_uris = body.get("mediaUris")
+        if isinstance(raw_media_uris, list):
+            media_uris = [str(u).strip() for u in raw_media_uris if str(u or "").strip()]
+        else:
+            media_uris = list(base.get("mediaUris") or [])
+        single_media = body.get("mediaUri") if "mediaUri" in body else base.get("mediaUri")
+        if single_media and str(single_media).strip() and str(single_media).strip() not in media_uris:
+            media_uris.insert(0, str(single_media).strip())
+
+        collaborators = base.get("collaborators")
+        if collaborators is None:
+            collaborators = list(body.get("collaborators") or [])
+        pending_invites = base.get("pendingCollaborationInvites")
+        if pending_invites is None:
+            pending_invites = list(body.get("pendingCollaborationInvites") or [])
+
+        liked_by = base.get("likedByUserIds")
+        if liked_by is None:
+            liked_by = list(body.get("likedByUserIds") or [])
+
+        comments = base.get("comments")
+        if comments is None:
+            comments = list(body.get("comments") or [])
+
+        return {
+            "id": post_id,
+            "authorId": body.get("authorId", base.get("authorId", "")),
+            "authorName": body.get("authorName", base.get("authorName", "")),
+            "authorUsername": str(body.get("authorUsername", base.get("authorUsername", ""))).lstrip("@"),
+            "authorAvatarUri": body.get("authorAvatarUri", base.get("authorAvatarUri")),
+            "type": body.get("type", base.get("type", "PHOTO")),
+            "caption": body.get("caption", base.get("caption", "")),
+            "hashtags": body.get("hashtags", base.get("hashtags", [])),
+            "mentions": body.get("mentions", base.get("mentions", [])),
+            "mediaUri": single_media or (media_uris[0] if media_uris else None),
+            "mediaUris": media_uris,
+            "thumbnailUri": body.get("thumbnailUri", base.get("thumbnailUri")),
+            "videoDurationSeconds": int(body.get("videoDurationSeconds", base.get("videoDurationSeconds", 0)) or 0),
+            "videoCropAspect": body.get("videoCropAspect", base.get("videoCropAspect")),
+            "trimStartMs": int(body.get("trimStartMs", base.get("trimStartMs", 0)) or 0),
+            "trimEndMs": int(body.get("trimEndMs", base.get("trimEndMs", 0)) or 0),
+            "audioTrack": body.get("audioTrack", base.get("audioTrack")),
+            "privacy": self.normalize_post_privacy(body.get("privacy", base.get("privacy"))),
+            "collaborators": collaborators,
+            "pendingCollaborationInvites": pending_invites,
+            "likedByUserIds": liked_by,
+            "likesCount": int(base.get("likesCount", body.get("likesCount", len(liked_by))) or 0),
+            "comments": comments,
+            "commentsCount": int(base.get("commentsCount", body.get("commentsCount", len(comments))) or 0),
+            "sharesCount": int(base.get("sharesCount", body.get("sharesCount", 0)) or 0),
+            "repostsCount": int(base.get("repostsCount", body.get("repostsCount", 0)) or 0),
+            "savedByUserIds": list(base.get("savedByUserIds") or body.get("savedByUserIds") or []),
+            "savesCount": int(base.get("savesCount", body.get("savesCount", 0)) or 0),
+            "timestampMs": int(body.get("timestampMs") or base.get("timestampMs") or self.now_ms()),
+        }
+
     def create_or_update_post(self, body):
         with self._lock:
-            post_id = body.get("id") or f"post_{self.now_ms()}"
-            post_obj = {
-                "id": post_id,
-                "authorId": body.get("authorId", ""),
-                "authorName": body.get("authorName", ""),
-                "authorUsername": str(body.get("authorUsername", "")).lstrip("@"),
-                "type": body.get("type", "PHOTO"),
-                "caption": body.get("caption", ""),
-                "hashtags": body.get("hashtags", []),
-                "mentions": body.get("mentions", []),
-                "mediaUri": body.get("mediaUri"),
-                "thumbnailUri": body.get("thumbnailUri"),
-                "videoDurationSeconds": int(body.get("videoDurationSeconds", 0) or 0),
-                "videoCropAspect": body.get("videoCropAspect"),
-                "trimStartMs": int(body.get("trimStartMs", 0) or 0),
-                "trimEndMs": int(body.get("trimEndMs", 0) or 0),
-                "audioTrack": body.get("audioTrack"),
-                "privacy": self.normalize_post_privacy(body.get("privacy")),
-                "timestampMs": int(body.get("timestampMs") or self.now_ms()),
-            }
+            post_id = str(body.get("id") or f"post_{self.now_ms()}").strip()
             posts = self._load_json(self.posts_file, [])
+            existing = next((p for p in posts if p.get("id") == post_id), None)
+            post_obj = self._normalize_post_record(body, existing=existing)
             posts = [p for p in posts if p.get("id") != post_id]
             posts.insert(0, post_obj)
             self._save_json(self.posts_file, posts)
             return {"status": "ok", "post": post_obj}
 
+    def edit_post(self, caller_id, body):
+        with self._lock:
+            self._require_registered_non_guest(caller_id)
+            post_id = str(body.get("postId") or body.get("id") or "").strip()
+            if not post_id:
+                raise PlatformEngineError("Missing postId.", status=400, code="MISSING_POST_ID")
+            posts = self._load_json(self.posts_file, [])
+            post_obj = next((p for p in posts if p.get("id") == post_id), None)
+            if not post_obj:
+                raise PlatformEngineError("Post not found.", status=404, code="NOT_FOUND")
+            if post_obj.get("authorId") != caller_id:
+                raise PlatformEngineError("Only the original creator can edit this post.", status=403, code="FORBIDDEN")
+            if "caption" in body:
+                post_obj["caption"] = str(body.get("caption") or "")
+            if "hashtags" in body and isinstance(body.get("hashtags"), list):
+                post_obj["hashtags"] = [str(h).strip() for h in body.get("hashtags") if str(h).strip()]
+            if "mentions" in body and isinstance(body.get("mentions"), list):
+                post_obj["mentions"] = [str(m).strip() for m in body.get("mentions") if str(m).strip()]
+            if "privacy" in body:
+                post_obj["privacy"] = self.normalize_post_privacy(body.get("privacy"))
+            if "mediaUris" in body and isinstance(body.get("mediaUris"), list):
+                clean_uris = [str(u).strip() for u in body.get("mediaUris") if str(u or "").strip()]
+                post_obj["mediaUris"] = clean_uris
+                post_obj["mediaUri"] = clean_uris[0] if clean_uris else post_obj.get("mediaUri")
+            post_obj["editedAtMs"] = self.now_ms()
+            self._save_json(self.posts_file, posts)
+            return {"status": "ok", "post": post_obj}
+
+    def delete_post(self, caller_id, post_id):
+        with self._lock:
+            posts = self._load_json(self.posts_file, [])
+            post_obj = next((p for p in posts if p.get("id") == post_id), None)
+            if not post_obj:
+                raise PlatformEngineError("Post not found.", status=404, code="NOT_FOUND")
+            users = self.get_users_raw()
+            caller = next((u for u in users if u.get("id") == caller_id), None)
+            is_owner_admin = bool(caller and (caller.get("isOwner") or caller.get("id") == OFFICIAL_OWNER_ID))
+            if post_obj.get("authorId") != caller_id and not is_owner_admin:
+                raise PlatformEngineError("Only the original creator can delete this post.", status=403, code="FORBIDDEN")
+            posts = [p for p in posts if p.get("id") != post_id]
+            self._save_json(self.posts_file, posts)
+
+            collabs = self._load_json(self.collaborations_file, [])
+            changed = False
+            for c in collabs:
+                if c.get("contentId") == post_id and c.get("status") == "PENDING":
+                    c["status"] = "CANCELLED"
+                    c["updatedAtMs"] = self.now_ms()
+                    changed = True
+            if changed:
+                self._save_json(self.collaborations_file, collabs)
+            return {"status": "ok", "deletedPostId": post_id}
+
+    def _fan_out_engagement_notifications(self, post_obj, actor_user, notif_type, description, blocks_db=None, privacy_db=None):
+        actor_id = actor_user.get("id", "")
+        actor_name = actor_user.get("name") or actor_user.get("username") or "Creator"
+        post_id = post_obj.get("id", "")
+        creator_ids = self._post_all_creator_ids(post_obj)
+        title_map = {
+            "LIKE": "New Like",
+            "COMMENT": "New Comment",
+            "COMMENT_REPLY": "New Reply",
+            "SHARE": "Post Shared",
+            "REPOST": "Post Reposted",
+        }
+        notifs = []
+        for recipient_id in creator_ids:
+            if not recipient_id or recipient_id == actor_id:
+                continue
+            if self._is_blocked_or_restricted_between(recipient_id, actor_id, blocks_db=blocks_db, privacy_db=privacy_db):
+                continue
+            notif = self.push_notification(
+                recipient_user_id=recipient_id,
+                title=title_map.get(notif_type, "Post Activity"),
+                description=description,
+                notif_type=notif_type,
+                target_id=post_id,
+                extra={
+                    "postId": post_id,
+                    "actorId": actor_id,
+                    "actorName": actor_name,
+                    "actorUsername": str(actor_user.get("username") or "").lstrip("@"),
+                },
+            )
+            if notif:
+                notifs.append(notif)
+        return notifs
+
+    def engage_post(self, caller_id, body):
+        with self._lock:
+            users = self.get_users_raw()
+            actor = self._require_registered_non_guest(caller_id, users=users, err_msg="Sign in with a creator account to interact.")
+            post_id = str(body.get("postId") or "").strip()
+            action = str(body.get("action") or "").strip().upper()
+            if not post_id or not action:
+                raise PlatformEngineError("postId and action are required.", status=400, code="INVALID_ENGAGEMENT")
+
+            posts = self._load_json(self.posts_file, [])
+            post_obj = next((p for p in posts if p.get("id") == post_id), None)
+            target_file = self.posts_file
+            container = posts
+            if not post_obj:
+                stories = self._load_json(self.stories_file, [])
+                post_obj = next((s for s in stories if s.get("id") == post_id), None)
+                if post_obj:
+                    target_file = self.stories_file
+                    container = stories
+            if not post_obj:
+                raise PlatformEngineError("Content not found.", status=404, code="NOT_FOUND")
+
+            blocks_db = self._load_json(self.blocks_file, {})
+            privacy_db = self._load_json(self.privacy_file, {})
+            if not self.can_viewer_see_post(caller_id, post_obj, users_list=users, blocks_db=blocks_db, privacy_db=privacy_db):
+                raise PlatformEngineError("You do not have permission to interact with this content.", status=403, code="FORBIDDEN")
+
+            actor_name = actor.get("name") or actor.get("username") or "Someone"
+            notifications = []
+            now_ms = self.now_ms()
+            preview = str(post_obj.get("caption") or "your post").strip()[:50]
+
+            if action in ("LIKE", "TOGGLE_LIKE", "UNLIKE"):
+                liked_by = list(post_obj.get("likedByUserIds") or [])
+                should_like = (action == "LIKE") or (action == "TOGGLE_LIKE" and caller_id not in liked_by)
+                if should_like:
+                    if caller_id not in liked_by:
+                        liked_by.append(caller_id)
+                        post_obj["likesCount"] = max(int(post_obj.get("likesCount", 0) or 0) + 1, len(liked_by))
+                        notifications = self._fan_out_engagement_notifications(
+                            post_obj, actor, "LIKE",
+                            f"{actor_name} liked \"{preview}\"",
+                            blocks_db=blocks_db, privacy_db=privacy_db
+                        )
+                else:
+                    if caller_id in liked_by:
+                        liked_by.remove(caller_id)
+                        post_obj["likesCount"] = max(0, int(post_obj.get("likesCount", 0) or 0) - 1)
+                post_obj["likedByUserIds"] = liked_by
+
+            elif action == "COMMENT":
+                text = str(body.get("text") or "").strip()
+                if not text:
+                    raise PlatformEngineError("Comment text cannot be empty.", status=400, code="EMPTY_COMMENT")
+                now_ist = datetime.fromtimestamp(now_ms / 1000.0, tz=IST_TZ)
+                comment_obj = {
+                    "id": str(body.get("commentId") or f"c_{now_ms}_{secrets.token_hex(3)}"),
+                    "authorId": caller_id,
+                    "authorName": actor_name,
+                    "authorUsername": str(actor.get("username") or "").lstrip("@"),
+                    "authorHasVipStar": bool(actor.get("isVip", False)),
+                    "text": text[:1000],
+                    "timestampMs": now_ms,
+                    "timestampText": now_ist.strftime("%I:%M %p"),
+                    "isPinned": False,
+                    "replies": [],
+                }
+                comments = list(post_obj.get("comments") or [])
+                comments.append(comment_obj)
+                post_obj["comments"] = comments
+                post_obj["commentsCount"] = int(post_obj.get("commentsCount", 0) or 0) + 1
+                notifications = self._fan_out_engagement_notifications(
+                    post_obj, actor, "COMMENT",
+                    f"{actor_name} commented: \"{text[:80]}\"",
+                    blocks_db=blocks_db, privacy_db=privacy_db
+                )
+
+            elif action == "REPLY":
+                parent_id = str(body.get("commentId") or "").strip()
+                text = str(body.get("text") or "").strip()
+                if not parent_id or not text:
+                    raise PlatformEngineError("commentId and reply text are required.", status=400, code="INVALID_REPLY")
+                comments = list(post_obj.get("comments") or [])
+                target_comment = next((c for c in comments if c.get("id") == parent_id), None)
+                if not target_comment:
+                    raise PlatformEngineError("Parent comment not found.", status=404, code="COMMENT_NOT_FOUND")
+                now_ist = datetime.fromtimestamp(now_ms / 1000.0, tz=IST_TZ)
+                reply_obj = {
+                    "id": f"r_{now_ms}_{secrets.token_hex(3)}",
+                    "authorId": caller_id,
+                    "authorName": actor_name,
+                    "authorUsername": str(actor.get("username") or "").lstrip("@"),
+                    "text": text[:1000],
+                    "timestampMs": now_ms,
+                    "timestampText": now_ist.strftime("%I:%M %p"),
+                }
+                target_comment.setdefault("replies", []).append(reply_obj)
+                post_obj["comments"] = comments
+                post_obj["commentsCount"] = int(post_obj.get("commentsCount", 0) or 0) + 1
+                notifications = self._fan_out_engagement_notifications(
+                    post_obj, actor, "COMMENT_REPLY",
+                    f"{actor_name} replied on \"{preview}\": \"{text[:70]}\"",
+                    blocks_db=blocks_db, privacy_db=privacy_db
+                )
+
+            elif action in ("SHARE", "REPOST"):
+                post_obj["sharesCount"] = int(post_obj.get("sharesCount", 0) or 0) + 1
+                if action == "REPOST":
+                    post_obj["repostsCount"] = int(post_obj.get("repostsCount", 0) or 0) + 1
+                notifications = self._fan_out_engagement_notifications(
+                    post_obj, actor, action,
+                    f"{actor_name} {'reposted' if action == 'REPOST' else 'shared'} \"{preview}\"",
+                    blocks_db=blocks_db, privacy_db=privacy_db
+                )
+
+            elif action == "SAVE":
+                saved_by = list(post_obj.get("savedByUserIds") or [])
+                if caller_id in saved_by:
+                    saved_by.remove(caller_id)
+                    post_obj["savesCount"] = max(0, int(post_obj.get("savesCount", 0) or 0) - 1)
+                else:
+                    saved_by.append(caller_id)
+                    post_obj["savesCount"] = int(post_obj.get("savesCount", 0) or 0) + 1
+                post_obj["savedByUserIds"] = saved_by
+
+            elif action == "PIN_COMMENT":
+                if caller_id not in self._post_all_creator_ids(post_obj):
+                    raise PlatformEngineError("Only creators of this post can pin comments.", status=403, code="FORBIDDEN")
+                cid = str(body.get("commentId") or "").strip()
+                comments = list(post_obj.get("comments") or [])
+                for c in comments:
+                    c["isPinned"] = (c.get("id") == cid and not bool(c.get("isPinned", False)))
+                post_obj["comments"] = comments
+            else:
+                raise PlatformEngineError(f"Unsupported engagement action '{action}'.", status=400, code="INVALID_ACTION")
+
+            self._save_json(target_file, container)
+            return {"status": "ok", "post": post_obj, "notifications": notifications}
+
+    def search_creators(self, caller_id, query=""):
+        users = self.get_users_raw()
+        blocks = self._load_json(self.blocks_file, {})
+        priv = self._load_json(self.privacy_file, {})
+        q = str(query or "").strip().lstrip("@").lower()
+        results = []
+        for u in users:
+            uid = str(u.get("id") or "")
+            if not uid or uid == caller_id or uid.lower().startswith("guest_") or bool(u.get("isGuest", False)):
+                continue
+            if self._is_blocked_or_restricted_between(caller_id, uid, blocks_db=blocks, privacy_db=priv):
+                continue
+            uname = str(u.get("username") or "").lstrip("@").lower()
+            dname = str(u.get("name") or "").lower()
+            if not q or q in uname or q in dname:
+                results.append(self._build_collaborator_summary(u) | {
+                    "bio": str(u.get("bio") or ""),
+                    "fansCount": int(u.get("fansCount") or 0),
+                })
+        return {"status": "ok", "creators": results[:40]}
+
+    def _find_content_and_save_target(self, content_id, content_type=""):
+        posts = self._load_json(self.posts_file, [])
+        target = next((p for p in posts if p.get("id") == content_id), None)
+        if target:
+            return target, posts, self.posts_file
+        stories = self._load_json(self.stories_file, [])
+        target = next((s for s in stories if s.get("id") == content_id), None)
+        if target:
+            return target, stories, self.stories_file
+        return None, None, None
+
+    def invite_collaborator(self, caller_id, body):
+        with self._lock:
+            users = self.get_users_raw()
+            inviter = self._require_registered_non_guest(
+                caller_id, users=users, err_msg="Guest accounts cannot send collaboration invitations."
+            )
+            invited_id = str(body.get("invitedCreatorId") or "").strip()
+            invited = self._require_registered_non_guest(
+                invited_id, users=users, err_msg="Collaborator must be a registered non-guest creator."
+            )
+            if caller_id == invited_id:
+                raise PlatformEngineError("You cannot invite yourself to collaborate.", status=400, code="SELF_INVITE")
+
+            blocks = self._load_json(self.blocks_file, {})
+            priv = self._load_json(self.privacy_file, {})
+            if self._is_blocked_or_restricted_between(caller_id, invited_id, blocks_db=blocks, privacy_db=priv):
+                raise PlatformEngineError("Collaboration blocked due to account block or restriction.", status=403, code="BLOCKED_USER")
+
+            content_id = str(body.get("contentId") or "").strip()
+            content_type = str(body.get("contentType") or "PHOTO").strip().upper()
+            if not content_id:
+                raise PlatformEngineError("contentId is required.", status=400, code="MISSING_CONTENT_ID")
+
+            target, container, target_file = self._find_content_and_save_target(content_id, content_type)
+            if not target and isinstance(body.get("post"), dict):
+                snap = dict(body.get("post"))
+                if not snap.get("id"):
+                    snap["id"] = content_id
+                if not snap.get("authorId"):
+                    snap["authorId"] = caller_id
+                if snap.get("authorId") != caller_id:
+                    raise PlatformEngineError("Cannot invite collaborators on someone else's content.", status=403, code="FORBIDDEN")
+                if content_type == "STORY":
+                    stories = self._load_json(self.stories_file, [])
+                    target = self._normalize_post_record(snap)
+                    stories.insert(0, target)
+                    self._save_json(self.stories_file, stories)
+                    container, target_file = stories, self.stories_file
+                else:
+                    posts = self._load_json(self.posts_file, [])
+                    target = self._normalize_post_record(snap)
+                    posts.insert(0, target)
+                    self._save_json(self.posts_file, posts)
+                    container, target_file = posts, self.posts_file
+
+            if not target:
+                raise PlatformEngineError("Target post, reel, or story was not found.", status=404, code="CONTENT_NOT_FOUND")
+            if target.get("authorId") != caller_id:
+                raise PlatformEngineError("Only the original creator can invite collaborators.", status=403, code="FORBIDDEN")
+
+            collabs = self._load_json(self.collaborations_file, [])
+            dup = next(
+                (
+                    c for c in collabs
+                    if c.get("contentId") == content_id
+                    and c.get("invitedCreatorId") == invited_id
+                    and c.get("status") in ("PENDING", "ACCEPTED")
+                ),
+                None,
+            )
+            if dup:
+                raise PlatformEngineError("A collaboration invite or membership already exists for this creator and content.", status=409, code="DUPLICATE_INVITE")
+
+            now_ms = self.now_ms()
+            actual_type = str(target.get("type") or content_type or "PHOTO").upper()
+            media_uris = target.get("mediaUris") or []
+            preview_media = target.get("mediaUri") or (media_uris[0] if media_uris else None)
+            caption_preview = str(target.get("caption") or "").strip()[:120]
+
+            collab = {
+                "id": str(body.get("collaborationId") or f"collab_{now_ms}_{secrets.token_hex(4)}"),
+                "contentId": content_id,
+                "contentType": actual_type,
+                "originalCreatorId": caller_id,
+                "originalCreatorName": inviter.get("name", ""),
+                "originalCreatorUsername": str(inviter.get("username", "")).lstrip("@"),
+                "originalCreatorAvatarUrl": str(inviter.get("avatarUrl") or ""),
+                "invitedCreatorId": invited_id,
+                "invitedCreatorName": invited.get("name", ""),
+                "invitedCreatorUsername": str(invited.get("username", "")).lstrip("@"),
+                "invitedCreatorAvatarUrl": str(invited.get("avatarUrl") or ""),
+                "contentPreview": caption_preview,
+                "contentMediaUri": preview_media,
+                "postPrivacy": self.normalize_post_privacy(target.get("privacy")),
+                "status": "PENDING",
+                "createdAtMs": now_ms,
+                "updatedAtMs": now_ms,
+                "respondedAtMs": 0,
+            }
+            collabs.insert(0, collab)
+            self._save_json(self.collaborations_file, collabs)
+
+            pending_list = list(target.get("pendingCollaborationInvites") or [])
+            if invited_id not in pending_list:
+                pending_list.append(invited_id)
+            target["pendingCollaborationInvites"] = pending_list
+            self._save_json(target_file, container)
+
+            format_label = "reel" if "REEL" in actual_type else ("story" if actual_type == "STORY" else "post")
+            inviter_name = inviter.get("name") or f"@{collab['originalCreatorUsername']}"
+            notif = self.push_notification(
+                recipient_user_id=invited_id,
+                title="Collaboration Invitation",
+                description=f"{inviter_name} invited you to collaborate on a {format_label}.",
+                notif_type="COLLAB_INVITE",
+                target_id=content_id,
+                extra={
+                    "collaborationId": collab["id"],
+                    "postId": content_id,
+                    "actorId": caller_id,
+                    "actorName": inviter_name,
+                    "actorUsername": collab["originalCreatorUsername"],
+                    "contentType": actual_type,
+                    "contentPreview": caption_preview,
+                },
+            )
+            return {"status": "ok", "collaboration": collab, "notification": notif}
+
+    def respond_to_collaboration(self, caller_id, body):
+        with self._lock:
+            users = self.get_users_raw()
+            responder = self._require_registered_non_guest(
+                caller_id, users=users, err_msg="Registered account required to respond to collaboration invites."
+            )
+            collab_id = str(body.get("collaborationId") or "").strip()
+            action = str(body.get("action") or "").strip().upper()
+            if action not in ("ACCEPT", "DECLINE"):
+                raise PlatformEngineError("Action must be ACCEPT or DECLINE.", status=400, code="INVALID_ACTION")
+
+            collabs = self._load_json(self.collaborations_file, [])
+            collab = next((c for c in collabs if c.get("id") == collab_id), None)
+            if not collab:
+                raise PlatformEngineError("Collaboration invitation not found.", status=404, code="COLLAB_NOT_FOUND")
+            if collab.get("invitedCreatorId") != caller_id:
+                raise PlatformEngineError("Only the invited creator can respond to this invitation.", status=403, code="FORBIDDEN")
+            if collab.get("status") != "PENDING":
+                raise PlatformEngineError(f"Invitation already {collab.get('status', 'handled').lower()}.", status=409, code="ALREADY_RESPONDED")
+
+            orig_id = collab.get("originalCreatorId", "")
+            blocks = self._load_json(self.blocks_file, {})
+            priv = self._load_json(self.privacy_file, {})
+            if action == "ACCEPT" and self._is_blocked_or_restricted_between(caller_id, orig_id, blocks_db=blocks, privacy_db=priv):
+                raise PlatformEngineError("Cannot accept collaboration because one of the accounts has blocked or restricted the other.", status=403, code="BLOCKED_USER")
+
+            target, container, target_file = self._find_content_and_save_target(collab.get("contentId", ""), collab.get("contentType", ""))
+            if not target:
+                raise PlatformEngineError("Collaborative content no longer exists.", status=404, code="CONTENT_NOT_FOUND")
+
+            now_ms = self.now_ms()
+            collab["status"] = "ACCEPTED" if action == "ACCEPT" else "DECLINED"
+            collab["updatedAtMs"] = now_ms
+            collab["respondedAtMs"] = now_ms
+            self._save_json(self.collaborations_file, collabs)
+
+            pending_list = [uid for uid in (target.get("pendingCollaborationInvites") or []) if uid != caller_id]
+            target["pendingCollaborationInvites"] = pending_list
+
+            responder_name = responder.get("name") or f"@{responder.get('username', caller_id)}"
+            if action == "ACCEPT":
+                col_list = list(target.get("collaborators") or [])
+                if not any(isinstance(c, dict) and c.get("userId") == caller_id for c in col_list):
+                    col_list.append(self._build_collaborator_summary(responder))
+                target["collaborators"] = col_list
+                self._save_json(target_file, container)
+
+                notif = self.push_notification(
+                    recipient_user_id=orig_id,
+                    title="Collaboration Accepted",
+                    description=f"{responder_name} accepted your collaboration invite.",
+                    notif_type="COLLAB_ACCEPTED",
+                    target_id=collab.get("contentId", ""),
+                    extra={
+                        "collaborationId": collab["id"],
+                        "postId": collab.get("contentId", ""),
+                        "actorId": caller_id,
+                        "actorName": responder_name,
+                        "actorUsername": str(responder.get("username") or "").lstrip("@"),
+                    },
+                )
+            else:
+                self._save_json(target_file, container)
+                notif = self.push_notification(
+                    recipient_user_id=orig_id,
+                    title="Collaboration Declined",
+                    description=f"{responder_name} declined your collaboration invite.",
+                    notif_type="COLLAB_DECLINED",
+                    target_id=collab.get("contentId", ""),
+                    extra={
+                        "collaborationId": collab["id"],
+                        "postId": collab.get("contentId", ""),
+                        "actorId": caller_id,
+                        "actorName": responder_name,
+                        "actorUsername": str(responder.get("username") or "").lstrip("@"),
+                    },
+                )
+
+            return {"status": "ok", "collaboration": collab, "post": target, "notification": notif}
+
+    def cancel_collaboration_invite(self, caller_id, body):
+        with self._lock:
+            self._require_registered_non_guest(caller_id)
+            collab_id = str(body.get("collaborationId") or "").strip()
+            collabs = self._load_json(self.collaborations_file, [])
+            collab = next((c for c in collabs if c.get("id") == collab_id), None)
+            if not collab:
+                raise PlatformEngineError("Collaboration invitation not found.", status=404, code="COLLAB_NOT_FOUND")
+            if collab.get("originalCreatorId") != caller_id:
+                raise PlatformEngineError("Only the original creator can cancel this pending invitation.", status=403, code="FORBIDDEN")
+            if collab.get("status") != "PENDING":
+                raise PlatformEngineError("Only pending invitations can be cancelled.", status=409, code="NOT_PENDING")
+
+            collab["status"] = "CANCELLED"
+            collab["updatedAtMs"] = self.now_ms()
+            self._save_json(self.collaborations_file, collabs)
+
+            target, container, target_file = self._find_content_and_save_target(collab.get("contentId", ""))
+            if target:
+                inv_id = collab.get("invitedCreatorId")
+                target["pendingCollaborationInvites"] = [uid for uid in (target.get("pendingCollaborationInvites") or []) if uid != inv_id]
+                self._save_json(target_file, container)
+
+            return {"status": "ok", "collaboration": collab}
+
+    def leave_collaboration(self, caller_id, body):
+        with self._lock:
+            users = self.get_users_raw()
+            leaver = self._require_registered_non_guest(caller_id, users=users)
+            collab_id = str(body.get("collaborationId") or "").strip()
+            content_id = str(body.get("contentId") or "").strip()
+            collabs = self._load_json(self.collaborations_file, [])
+            collab = next(
+                (
+                    c for c in collabs
+                    if (c.get("id") == collab_id if collab_id else (c.get("contentId") == content_id and c.get("invitedCreatorId") == caller_id and c.get("status") == "ACCEPTED"))
+                ),
+                None,
+            )
+            if not collab:
+                raise PlatformEngineError("Accepted collaboration not found.", status=404, code="COLLAB_NOT_FOUND")
+            if collab.get("invitedCreatorId") != caller_id:
+                raise PlatformEngineError("Only the co-creator can leave this collaboration.", status=403, code="FORBIDDEN")
+            if collab.get("status") != "ACCEPTED":
+                raise PlatformEngineError("You are not currently an active collaborator on this content.", status=409, code="NOT_ACCEPTED")
+
+            collab["status"] = "LEFT"
+            collab["updatedAtMs"] = self.now_ms()
+            self._save_json(self.collaborations_file, collabs)
+
+            target, container, target_file = self._find_content_and_save_target(collab.get("contentId", ""))
+            if target:
+                target["collaborators"] = [
+                    c for c in (target.get("collaborators") or [])
+                    if not (isinstance(c, dict) and c.get("userId") == caller_id)
+                ]
+                self._save_json(target_file, container)
+
+            leaver_name = leaver.get("name") or f"@{leaver.get('username', caller_id)}"
+            notif = self.push_notification(
+                recipient_user_id=collab.get("originalCreatorId", ""),
+                title="Collaborator Left",
+                description=f"{leaver_name} left the collaboration on your post. Your original post remains intact.",
+                notif_type="COLLAB_LEFT",
+                target_id=collab.get("contentId", ""),
+                extra={
+                    "collaborationId": collab["id"],
+                    "postId": collab.get("contentId", ""),
+                    "actorId": caller_id,
+                    "actorName": leaver_name,
+                    "actorUsername": str(leaver.get("username") or "").lstrip("@"),
+                },
+            )
+            return {"status": "ok", "collaboration": collab, "post": target, "notification": notif}
+
+    def list_collaborations(self, caller_id, filter_bucket="ALL"):
+        if not caller_id:
+            return {"status": "ok", "collaborations": []}
+        collabs = self._load_json(self.collaborations_file, [])
+        mine = [
+            c for c in collabs
+            if c.get("originalCreatorId") == caller_id or c.get("invitedCreatorId") == caller_id
+        ]
+        bucket = str(filter_bucket or "ALL").strip().upper()
+        if bucket == "RECEIVED":
+            mine = [c for c in mine if c.get("invitedCreatorId") == caller_id]
+        elif bucket == "SENT":
+            mine = [c for c in mine if c.get("originalCreatorId") == caller_id]
+        elif bucket in ("PENDING", "ACCEPTED", "DECLINED", "CANCELLED", "LEFT"):
+            mine = [c for c in mine if c.get("status") == bucket]
+        mine.sort(key=lambda c: int(c.get("updatedAtMs") or c.get("createdAtMs") or 0), reverse=True)
+        return {"status": "ok", "collaborations": mine}
+
     def list_posts_for_viewer(self, viewer_id):
         posts = self._load_json(self.posts_file, [])
         users = self.get_users_raw()
         blocks_db = self._load_json(self.blocks_file, {})
-        visible = [p for p in posts if self.can_viewer_see_post(viewer_id, p, users, blocks_db)]
+        privacy_db = self._load_json(self.privacy_file, {})
+        visible = [p for p in posts if self.can_viewer_see_post(viewer_id, p, users, blocks_db, privacy_db)]
         return {"status": "ok", "posts": visible}
 
     def get_post_for_viewer(self, post_id, viewer_id):
@@ -911,7 +1584,7 @@ class SocialPlatformEngine:
 
     # ----------------- NOTIFICATIONS -----------------
 
-    def push_notification(self, recipient_user_id, title, description, notif_type="SYSTEM", target_id=""):
+    def push_notification(self, recipient_user_id, title, description, notif_type="SYSTEM", target_id="", extra=None):
         with self._lock:
             if not recipient_user_id:
                 return None
@@ -928,6 +1601,10 @@ class SocialPlatformEngine:
                 "timestampText": now_ist.strftime("%d %b %Y, %I:%M %p IST"),
                 "isRead": False,
             }
+            if isinstance(extra, dict):
+                for ek, ev in extra.items():
+                    if ek not in item and ev is not None:
+                        item[ek] = ev
             notifs = self._load_json(self.notifications_file, [])
             notifs.insert(0, item)
             if len(notifs) > 3000:

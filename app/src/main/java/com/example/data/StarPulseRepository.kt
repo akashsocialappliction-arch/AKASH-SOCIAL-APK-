@@ -97,6 +97,9 @@ class StarPulseRepository(contextParam: Context? = null) {
         @Volatile
         var isTestMode: Boolean = false
 
+        @Volatile
+        var overrideBaseUrl: String? = null
+
         fun isTestEnvironment(): Boolean {
             if (isTestMode) return true
             return try {
@@ -685,6 +688,17 @@ class StarPulseRepository(contextParam: Context? = null) {
     private val _dailyProgressHistory = MutableStateFlow<List<DailyProgressRecord>>(emptyList())
     val dailyProgressHistory: StateFlow<List<DailyProgressRecord>> = _dailyProgressHistory.asStateFlow()
 
+    // Creator Collaboration System
+    private val _collaborations = MutableStateFlow<List<PostCollaboration>>(emptyList())
+    val collaborations: StateFlow<List<PostCollaboration>> = _collaborations.asStateFlow()
+
+    private val _collaborationActionError = MutableStateFlow<String?>(null)
+    val collaborationActionError: StateFlow<String?> = _collaborationActionError.asStateFlow()
+
+    fun clearCollaborationError() {
+        _collaborationActionError.value = null
+    }
+
     init {
         activeScopes.add(scope)
         checkAndApplyMigration()
@@ -1266,18 +1280,24 @@ class StarPulseRepository(contextParam: Context? = null) {
 
     // Likes & Saves
     fun toggleLikePost(postId: String) {
+        val me = _currentUser.value
         var isNowLiked = false
         _posts.update { list ->
             list.map { post ->
                 if (post.id == postId) {
-                    val newLiked = !post.isLiked
+                    val wasLiked = post.isLikedBy(me.id)
+                    val newLiked = !wasLiked
                     isNowLiked = newLiked
+                    val updatedLikedBy = if (newLiked) {
+                        (post.likedByUserIds + me.id).distinct()
+                    } else {
+                        post.likedByUserIds.filter { it != me.id }
+                    }
                     val newCount = if (newLiked) post.likesCount + 1 else (post.likesCount - 1).coerceAtLeast(0)
-                    post.copy(isLiked = newLiked, likesCount = newCount)
+                    post.copy(isLiked = newLiked, likedByUserIds = updatedLikedBy, likesCount = newCount)
                 } else post
             }
         }
-        val me = _currentUser.value
         val newLikesCount = if (isNowLiked) me.likesCount + 1 else (me.likesCount - 1).coerceAtLeast(0)
         _currentUser.value = me.copy(likesCount = newLikesCount)
 
@@ -1286,21 +1306,26 @@ class StarPulseRepository(contextParam: Context? = null) {
             recordDailyActivity()
             val targetPost = _posts.value.find { it.id == postId }
             if (targetPost != null) {
-                postNotification(
-                    NotificationItem(
-                        id = "notif_like_${postId}_${me.id}",
-                        type = NotifType.LIKE,
-                        title = "New reaction on your ${targetPost.type.name.lowercase().replace('_', ' ')}! ❤️",
-                        description = "${me.name} liked: \"${targetPost.caption.take(35)}\"",
-                        timestampText = "Just now",
-                        actorUser = me,
-                        postId = postId,
-                        recipientUserId = targetPost.authorId
-                    )
-                )
+                targetPost.allCreatorIds()
+                    .filter { it != me.id && !isUserBlocked(it) && it !in _restrictedUserIds.value }
+                    .forEach { recipientId ->
+                        postNotification(
+                            NotificationItem(
+                                id = "notif_like_${postId}_${me.id}_$recipientId",
+                                type = NotifType.LIKE,
+                                title = "New reaction on your ${targetPost.type.name.lowercase().replace('_', ' ')}! ❤️",
+                                description = "${me.name} liked: \"${targetPost.caption.take(35)}\"",
+                                timestampText = "Just now",
+                                actorUser = me,
+                                postId = postId,
+                                recipientUserId = recipientId
+                            )
+                        )
+                    }
             }
         }
         saveAllState()
+        syncPostEngagementToBackend(postId, if (isNowLiked) "LIKE" else "UNLIKE")
     }
 
     fun toggleSavePost(postId: String) {
@@ -1314,6 +1339,7 @@ class StarPulseRepository(contextParam: Context? = null) {
             }
         }
         saveAllState()
+        syncPostEngagementToBackend(postId, "SAVE")
     }
 
     fun addComment(postId: String, text: String): Result<Unit> {
@@ -1322,12 +1348,12 @@ class StarPulseRepository(contextParam: Context? = null) {
             ?: return Result.failure(IllegalArgumentException("Post not found"))
         val me = _currentUser.value
 
-        if (isUserBlocked(targetPost.authorId)) {
-            return Result.failure(IllegalStateException("Cannot comment on posts from a blocked creator"))
+        if (targetPost.allCreatorIds().any { isUserBlocked(it) }) {
+            return Result.failure(IllegalStateException("Cannot comment on posts involving a blocked creator"))
         }
 
         // Privacy Check: Post author's comment settings
-        val authorUser = _creators.value.find { it.id == targetPost.authorId }
+        val authorUser = getUserById(targetPost.authorId)
         val authorPrivacy = authorUser?.privacySettings
         if (authorPrivacy?.whoCanComment == "NOBODY") {
             return Result.failure(IllegalStateException("Comments on this post are turned off by the creator"))
@@ -1373,18 +1399,22 @@ class StarPulseRepository(contextParam: Context? = null) {
         advanceTask("task_engage", 1)
         recordDailyActivity()
 
-        postNotification(
-            NotificationItem(
-                id = "notif_comment_${postId}_${newComment.id}",
-                type = NotifType.COMMENT,
-                title = "New comment on your ${targetPost.type.name.lowercase().replace('_', ' ')}! 💬",
-                description = "${me.name} commented: \"${text.trim().take(35)}\"",
-                timestampText = "Just now",
-                actorUser = me,
-                postId = postId,
-                recipientUserId = targetPost.authorId
-            )
-        )
+        targetPost.allCreatorIds()
+            .filter { it != me.id && !isUserBlocked(it) && it !in _restrictedUserIds.value }
+            .forEach { recipientId ->
+                postNotification(
+                    NotificationItem(
+                        id = "notif_comment_${postId}_${newComment.id}_$recipientId",
+                        type = NotifType.COMMENT,
+                        title = "New comment on your ${targetPost.type.name.lowercase().replace('_', ' ')}! 💬",
+                        description = "${me.name} commented: \"${text.trim().take(35)}\"",
+                        timestampText = "Just now",
+                        actorUser = me,
+                        postId = postId,
+                        recipientUserId = recipientId
+                    )
+                )
+            }
         val mentionedInComment = extractValidMentions(text)
         dispatchMentionNotifications(
             mentionedUsers = mentionedInComment,
@@ -1393,6 +1423,7 @@ class StarPulseRepository(contextParam: Context? = null) {
             snippet = text.trim()
         )
         saveAllState()
+        syncPostEngagementToBackend(postId, "COMMENT", text = text.trim(), commentId = newComment.id)
         return Result.success(Unit)
     }
 
@@ -1423,18 +1454,24 @@ class StarPulseRepository(contextParam: Context? = null) {
         }
         val targetPost = _posts.value.find { it.id == postId }
         val targetComment = targetPost?.comments?.find { it.id == commentId }
-        postNotification(
-            NotificationItem(
-                id = "notif_reply_${commentId}_${replyComment.id}",
-                type = NotifType.COMMENT_REPLY,
-                title = "New reply to comment! 💬",
-                description = "${me.name} replied: \"${text.trim().take(35)}\"",
-                timestampText = "Just now",
-                actorUser = me,
-                postId = postId,
-                recipientUserId = targetComment?.authorUsername ?: targetPost?.authorId ?: me.id
+        val replyRecipients = (listOfNotNull(targetComment?.authorId?.takeIf { it.isNotBlank() }) +
+            (targetPost?.allCreatorIds() ?: emptyList()))
+            .filter { it.isNotBlank() && it != me.id && !isUserBlocked(it) && it !in _restrictedUserIds.value }
+            .distinct()
+        replyRecipients.forEach { recipientId ->
+            postNotification(
+                NotificationItem(
+                    id = "notif_reply_${commentId}_${replyComment.id}_$recipientId",
+                    type = NotifType.COMMENT_REPLY,
+                    title = "New reply to comment! 💬",
+                    description = "${me.name} replied: \"${text.trim().take(35)}\"",
+                    timestampText = "Just now",
+                    actorUser = me,
+                    postId = postId,
+                    recipientUserId = recipientId
+                )
             )
-        )
+        }
         val mentionedInReply = extractValidMentions(text)
         dispatchMentionNotifications(
             mentionedUsers = mentionedInReply,
@@ -1443,14 +1480,14 @@ class StarPulseRepository(contextParam: Context? = null) {
             snippet = text.trim()
         )
         saveAllState()
+        syncPostEngagementToBackend(postId, "REPLY", text = text.trim(), commentId = commentId)
     }
 
-    // Free Feature: Pin and unpin comments on a user's own posts (Section 2)
+    // Free Feature: Pin and unpin comments on a user's own or collaborated posts (Section 2)
     fun togglePinComment(postId: String, commentId: String): Boolean {
         val me = _currentUser.value
         val post = _posts.value.find { it.id == postId } ?: return false
-        // Free feature: authors can pin/unpin comments on their own posts, and moderators/owners
-        if (post.authorId != me.id && !me.isOwner && !_isModeratorAuthenticated.value) return false
+        if (!post.includesCreator(me.id) && !me.isOwner && !_isModeratorAuthenticated.value) return false
 
         _posts.update { list ->
             list.map { p ->
@@ -1463,31 +1500,68 @@ class StarPulseRepository(contextParam: Context? = null) {
             }
         }
         saveAllState()
+        syncPostEngagementToBackend(postId, "PIN_COMMENT", commentId = commentId)
         return true
     }
 
     fun sharePost(postId: String) {
+        val me = _currentUser.value
         _posts.update { list ->
             list.map { post ->
                 if (post.id == postId) post.copy(sharesCount = post.sharesCount + 1) else post
             }
         }
-        val me = _currentUser.value
         _currentUser.value = me.copy(sharesCount = me.sharesCount + 1)
+        val targetPost = _posts.value.find { it.id == postId }
+        targetPost?.allCreatorIds()
+            ?.filter { it != me.id && !isUserBlocked(it) && it !in _restrictedUserIds.value }
+            ?.forEach { recipientId ->
+                postNotification(
+                    NotificationItem(
+                        id = "notif_share_${postId}_${me.id}_$recipientId",
+                        type = NotifType.LIKE,
+                        title = "Your post was shared! 🚀",
+                        description = "${me.name} shared: \"${targetPost.caption.take(35)}\"",
+                        timestampText = "Just now",
+                        actorUser = me,
+                        postId = postId,
+                        recipientUserId = recipientId
+                    )
+                )
+            }
         recordDailyActivity()
         saveAllState()
+        syncPostEngagementToBackend(postId, "SHARE")
     }
 
     fun repostPost(postId: String) {
+        val me = _currentUser.value
         _posts.update { list ->
             list.map { post ->
                 if (post.id == postId) post.copy(sharesCount = post.sharesCount + 1, repostsCount = post.repostsCount + 1) else post
             }
         }
-        val me = _currentUser.value
         _currentUser.value = me.copy(repostsCount = me.repostsCount + 1)
+        val targetPost = _posts.value.find { it.id == postId }
+        targetPost?.allCreatorIds()
+            ?.filter { it != me.id && !isUserBlocked(it) && it !in _restrictedUserIds.value }
+            ?.forEach { recipientId ->
+                postNotification(
+                    NotificationItem(
+                        id = "notif_repost_${postId}_${me.id}_$recipientId",
+                        type = NotifType.LIKE,
+                        title = "Your post was reposted! 🔁",
+                        description = "${me.name} reposted: \"${targetPost.caption.take(35)}\"",
+                        timestampText = "Just now",
+                        actorUser = me,
+                        postId = postId,
+                        recipientUserId = recipientId
+                    )
+                )
+            }
         recordDailyActivity()
         saveAllState()
+        syncPostEngagementToBackend(postId, "REPOST")
     }
 
     // Organic Content Creation & Community Growth
@@ -1504,10 +1578,11 @@ class StarPulseRepository(contextParam: Context? = null) {
         videoCropAspect: String? = null,
         trimStartMs: Long = 0L,
         trimEndMs: Long = 0L,
-        privacy: PostPrivacy = PostPrivacy.PUBLIC
-    ) {
+        privacy: PostPrivacy = PostPrivacy.PUBLIC,
+        mediaUris: List<String> = emptyList(),
+        invitedCollaboratorIds: List<String> = emptyList()
+    ): Post {
         val me = _currentUser.value
-        // Realistic organic reach for new creator
         val estimatedReach = when (type) {
             PostType.PHOTO -> (25..45).random().toLong()
             PostType.VIDEO -> (45..75).random().toLong()
@@ -1516,9 +1591,12 @@ class StarPulseRepository(contextParam: Context? = null) {
             PostType.STORY -> (30..65).random().toLong()
         }
 
-        // Validate, deduplicate, and enforce block/privacy authorization on all mentions
         val validMentionedUsers = extractValidMentions(caption, mentions)
         val normalizedMentions = validMentionedUsers.map { "@${it.displayUsername}" }
+        val normalizedMediaList = (mediaUris + listOfNotNull(mediaUri))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
 
         val newPost = Post(
             id = "post_${System.currentTimeMillis()}",
@@ -1535,7 +1613,8 @@ class StarPulseRepository(contextParam: Context? = null) {
             hashtags = hashtags,
             mentions = normalizedMentions,
             mediaRes = mediaRes,
-            mediaUri = mediaUri,
+            mediaUri = mediaUri ?: normalizedMediaList.firstOrNull(),
+            mediaUris = normalizedMediaList,
             audioTrack = audioTrack,
             videoDurationSeconds = durationSeconds,
             reachCount = estimatedReach,
@@ -1557,7 +1636,6 @@ class StarPulseRepository(contextParam: Context? = null) {
 
         _posts.update { listOf(newPost) + it }
 
-        // Update Developer / User statistics
         val newPostsCount = me.postsCount + 1
         val newVideosCount = if (type == PostType.VIDEO || type == PostType.STAR_CLIP || type == PostType.REEL) me.videosCount + 1 else me.videosCount
         val newTotalReach = me.totalReach + estimatedReach
@@ -1570,7 +1648,6 @@ class StarPulseRepository(contextParam: Context? = null) {
 
         recordDailyActivity()
 
-        // Advance tasks
         advanceTask("task_profile", 1)
         advanceTask("task_reach", estimatedReach.toInt())
         advanceAchievement("ach_first_post", 1)
@@ -1594,6 +1671,10 @@ class StarPulseRepository(contextParam: Context? = null) {
             contextLabel = postLabel,
             snippet = caption
         )
+
+        invitedCollaboratorIds.distinct().forEach { targetCreatorId ->
+            inviteCollaborator(newPost.id, targetCreatorId)
+        }
 
         saveAllState()
         syncPostToBackend(newPost)
@@ -1638,6 +1719,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                 }
             }
         }
+        return newPost
     }
 
     private fun getTodayDateString(): String {
@@ -2140,6 +2222,11 @@ class StarPulseRepository(contextParam: Context? = null) {
     private val httpApiClient by lazy { OkHttpClient() }
 
     private fun getProxyEndpoint(path: String): String {
+        val override = overrideBaseUrl?.trim()
+        if (!override.isNullOrBlank()) {
+            val cleanBase = override.trimEnd('/')
+            return if (path.startsWith("/")) "$cleanBase$path" else "$cleanBase/$path"
+        }
         val rawSignalingUrl = try { BuildConfig.SIGNALING_SERVER_URL } catch (_: Throwable) { null }
             ?: System.getenv("SIGNALING_SERVER_URL")
             ?: "ws://10.0.2.2:8080/ws"
@@ -3676,9 +3763,89 @@ class StarPulseRepository(contextParam: Context? = null) {
     }
 
     fun deletePost(postId: String) {
-        if (!_isModeratorAuthenticated.value && _posts.value.find { it.id == postId }?.authorId != _currentUser.value.id) return
+        val me = _currentUser.value
+        val target = _posts.value.find { it.id == postId } ?: return
+        if (!_isModeratorAuthenticated.value && !me.isOwner && target.authorId != me.id) return
         _posts.update { list -> list.filter { it.id != postId } }
+        _stories.update { list -> list.filter { it.id != postId } }
+        _collaborations.update { list ->
+            list.map { c ->
+                if (c.contentId == postId && c.status == CollaborationStatus.PENDING) {
+                    c.copy(status = CollaborationStatus.CANCELLED, updatedAtMs = System.currentTimeMillis())
+                } else c
+            }
+        }
         saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().apply {
+                        put("postId", postId)
+                        put("userId", me.id)
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(getProxyEndpoint("/api/posts/delete"))
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .addHeader("X-User-Id", me.id)
+                    me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                    httpApiClient.newCall(reqBuilder.build()).execute().close()
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    fun editPost(
+        postId: String,
+        newCaption: String,
+        newHashtags: List<String> = emptyList(),
+        newMentions: List<String> = emptyList(),
+        newPrivacy: PostPrivacy = PostPrivacy.PUBLIC,
+        newMediaUris: List<String>? = null
+    ): Result<Post> {
+        val me = _currentUser.value
+        val target = _posts.value.find { it.id == postId }
+            ?: return Result.failure(IllegalArgumentException("Post not found."))
+        if (target.authorId != me.id) {
+            return Result.failure(SecurityException("Only the original creator can edit this post."))
+        }
+        val cleanUris = newMediaUris?.map { it.trim() }?.filter { it.isNotBlank() }?.distinct()
+        val updated = target.copy(
+            caption = newCaption,
+            hashtags = if (newHashtags.isNotEmpty()) newHashtags else target.hashtags,
+            mentions = if (newMentions.isNotEmpty()) newMentions else target.mentions,
+            privacy = newPrivacy,
+            mediaUris = cleanUris ?: target.mediaUris,
+            mediaUri = cleanUris?.firstOrNull() ?: target.mediaUri
+        )
+        _posts.update { list -> list.map { if (it.id == postId) updated else it } }
+        _collaborations.update { list ->
+            list.map { c ->
+                if (c.contentId == postId) c.copy(contentPreview = newCaption.take(120), postPrivacy = newPrivacy) else c
+            }
+        }
+        saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().apply {
+                        put("postId", postId)
+                        put("userId", me.id)
+                        put("caption", updated.caption)
+                        put("hashtags", org.json.JSONArray(updated.hashtags))
+                        put("mentions", org.json.JSONArray(updated.mentions))
+                        put("privacy", updated.privacy.name)
+                        put("mediaUris", org.json.JSONArray(updated.effectiveMediaUris))
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(getProxyEndpoint("/api/posts/edit"))
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .addHeader("X-User-Id", me.id)
+                    me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                    httpApiClient.newCall(reqBuilder.build()).execute().close()
+                } catch (_: Exception) {}
+            }
+        }
+        return Result.success(updated)
     }
 
     fun togglePinPost(postId: String) {
@@ -4017,6 +4184,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                     obj.put("hashtags", org.json.JSONArray(d.hashtags))
                     obj.put("mentions", org.json.JSONArray(d.mentions))
                     if (d.mediaUri != null) obj.put("mediaUri", d.mediaUri)
+                    obj.put("mediaUris", org.json.JSONArray(d.mediaUris))
+                    obj.put("privacy", d.privacy.name)
+                    obj.put("collaboratorUserIds", org.json.JSONArray(d.collaboratorUserIds))
                     obj.put("savedAtText", d.savedAtText)
                     if (d.audioTrack != null) {
                         val aObj = org.json.JSONObject()
@@ -4038,7 +4208,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                 }
                 editor.putString("saved_drafts_json", draftsArr.toString())
 
-                // User created posts across all accounts (including uploaded media references and comments)
+                // User created posts across all accounts (including uploaded media references, collaborators, and comments)
                 val initialPostIds = setOf("post_aarav_1", "post_ananya_1", "post_yash_1", "post_kavya_1", "post_arjun_1")
                 val userPosts = _posts.value.filter { it.id !in initialPostIds }
                 val postsArr = org.json.JSONArray()
@@ -4058,6 +4228,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                     obj.put("mentions", org.json.JSONArray(p.mentions))
                     obj.put("mediaRes", p.mediaRes ?: 0)
                     if (p.mediaUri != null) obj.put("mediaUri", p.mediaUri)
+                    obj.put("mediaUris", org.json.JSONArray(p.mediaUris))
                     if (p.thumbnailUri != null) obj.put("thumbnailUri", p.thumbnailUri)
                     if (p.videoCropAspect != null) obj.put("videoCropAspect", p.videoCropAspect)
                     obj.put("trimStartMs", p.trimStartMs)
@@ -4071,10 +4242,26 @@ class StarPulseRepository(contextParam: Context? = null) {
                     obj.put("savesCount", p.savesCount)
                     obj.put("repostsCount", p.repostsCount)
                     obj.put("isLiked", p.isLiked)
+                    obj.put("likedByUserIds", org.json.JSONArray(p.likedByUserIds))
                     obj.put("isSaved", p.isSaved)
                     obj.put("isPinned", p.isPinned)
                     obj.put("privacy", p.privacy.name)
+                    obj.put("storyAudience", p.storyAudience.name)
+                    obj.put("storyExpiresAtMs", p.storyExpiresAtMs)
                     obj.put("timestampText", p.timestampText)
+                    val collabSummaryArr = org.json.JSONArray()
+                    p.collaborators.forEach { cs ->
+                        val csObj = org.json.JSONObject()
+                        csObj.put("userId", cs.userId)
+                        csObj.put("name", cs.name)
+                        csObj.put("username", cs.username)
+                        csObj.put("avatarRes", cs.avatarRes ?: 0)
+                        if (cs.avatarUri != null) csObj.put("avatarUri", cs.avatarUri)
+                        csObj.put("hasVipStar", cs.hasVipStar)
+                        csObj.put("isVerified", cs.isVerified)
+                        collabSummaryArr.put(csObj)
+                    }
+                    obj.put("collaborators", collabSummaryArr)
                     if (p.audioTrack != null) {
                         obj.put("audioTitle", p.audioTrack.title)
                         obj.put("audioArtist", p.audioTrack.artist)
@@ -4092,6 +4279,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                     p.comments.forEach { c ->
                         val cObj = org.json.JSONObject()
                         cObj.put("id", c.id)
+                        cObj.put("authorId", c.authorId)
                         cObj.put("authorName", c.authorName)
                         cObj.put("authorUsername", c.authorUsername.removePrefix("@"))
                         cObj.put("authorAvatarRes", c.authorAvatarRes ?: 0)
@@ -4107,6 +4295,34 @@ class StarPulseRepository(contextParam: Context? = null) {
                     postsArr.put(obj)
                 }
                 editor.putString("saved_user_posts_json", postsArr.toString())
+
+                // Collaborations Persistence
+                val collabsArr = org.json.JSONArray()
+                _collaborations.value.forEach { col ->
+                    val colObj = org.json.JSONObject()
+                    colObj.put("id", col.id)
+                    colObj.put("contentId", col.contentId)
+                    colObj.put("contentType", col.contentType.name)
+                    colObj.put("originalCreatorId", col.originalCreatorId)
+                    colObj.put("originalCreatorName", col.originalCreatorName)
+                    colObj.put("originalCreatorUsername", col.originalCreatorUsername)
+                    colObj.put("originalCreatorAvatarRes", col.originalCreatorAvatarRes ?: 0)
+                    if (col.originalCreatorAvatarUri != null) colObj.put("originalCreatorAvatarUri", col.originalCreatorAvatarUri)
+                    colObj.put("invitedCreatorId", col.invitedCreatorId)
+                    colObj.put("invitedCreatorName", col.invitedCreatorName)
+                    colObj.put("invitedCreatorUsername", col.invitedCreatorUsername)
+                    colObj.put("invitedCreatorAvatarRes", col.invitedCreatorAvatarRes ?: 0)
+                    if (col.invitedCreatorAvatarUri != null) colObj.put("invitedCreatorAvatarUri", col.invitedCreatorAvatarUri)
+                    colObj.put("contentPreview", col.contentPreview)
+                    if (col.contentMediaUri != null) colObj.put("contentMediaUri", col.contentMediaUri)
+                    colObj.put("postPrivacy", col.postPrivacy.name)
+                    colObj.put("status", col.status.name)
+                    colObj.put("createdAtMs", col.createdAtMs)
+                    colObj.put("updatedAtMs", col.updatedAtMs)
+                    colObj.put("respondedAtMs", col.respondedAtMs)
+                    collabsArr.put(colObj)
+                }
+                editor.putString("saved_collaborations_json", collabsArr.toString())
 
                 // Community Post Interactions (user likes, saves and comments on initial posts)
                 val communityInteractions = _posts.value.filter { it.id in initialPostIds }
@@ -4366,6 +4582,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                     obj.put("recipientUserId", n.recipientUserId)
                     obj.put("threshold", n.threshold)
                     obj.put("createdAtEpochMs", n.createdAtEpochMs)
+                    if (!n.collaborationId.isNullOrBlank()) obj.put("collaborationId", n.collaborationId)
                     notifArr.put(obj)
                 }
                 editor.putString("saved_notifications_json", notifArr.toString())
@@ -4800,6 +5017,45 @@ class StarPulseRepository(contextParam: Context? = null) {
                     val authorHasDeveloperBadge = o.optBoolean("authorHasDeveloperBadge", authorId == OFFICIAL_OWNER_ID)
                     val mediaRes = if (o.optInt("mediaRes", 0) != 0) o.optInt("mediaRes") else null
                     val videoDuration = o.optInt("videoDurationSeconds", 0)
+                    val mediaUrisList = mutableListOf<String>()
+                    val muArr = o.optJSONArray("mediaUris")
+                    if (muArr != null) {
+                        for (j in 0 until muArr.length()) {
+                            val u = muArr.optString(j, "").trim()
+                            if (u.isNotBlank()) mediaUrisList.add(u)
+                        }
+                    }
+                    val likedByList = mutableListOf<String>()
+                    val lbArr = o.optJSONArray("likedByUserIds")
+                    if (lbArr != null) {
+                        for (j in 0 until lbArr.length()) {
+                            val u = lbArr.optString(j, "").trim()
+                            if (u.isNotBlank()) likedByList.add(u)
+                        }
+                    }
+                    val restoredCollabs = mutableListOf<CollaboratorSummary>()
+                    val colArr = o.optJSONArray("collaborators")
+                    if (colArr != null) {
+                        for (j in 0 until colArr.length()) {
+                            val co = colArr.optJSONObject(j) ?: continue
+                            val cuid = co.optString("userId", "").trim()
+                            if (cuid.isBlank()) continue
+                            restoredCollabs.add(
+                                CollaboratorSummary(
+                                    userId = cuid,
+                                    name = co.optString("name", ""),
+                                    username = co.optString("username", "").removePrefix("@"),
+                                    avatarRes = if (co.optInt("avatarRes", 0) != 0) co.optInt("avatarRes") else null,
+                                    avatarUri = co.optString("avatarUri", "").ifBlank { null },
+                                    hasVipStar = co.optBoolean("hasVipStar", false),
+                                    isVerified = co.optBoolean("isVerified", false)
+                                )
+                            )
+                        }
+                    }
+                    val sAudience = try { StoryAudience.valueOf(o.optString("storyAudience", "FANS_FRIENDS")) } catch (_: Exception) { StoryAudience.FANS_FRIENDS }
+                    val sExpires = o.optLong("storyExpiresAtMs", 0L)
+                    val activeUid = _currentUser.value.id
 
                     restoredPosts.add(
                         Post(
@@ -4816,7 +5072,8 @@ class StarPulseRepository(contextParam: Context? = null) {
                             hashtags = hashtagsList,
                             mentions = mentionsList,
                             mediaRes = mediaRes,
-                            mediaUri = if (o.has("mediaUri")) o.getString("mediaUri") else null,
+                            mediaUri = if (o.has("mediaUri") && !o.isNull("mediaUri")) o.getString("mediaUri").ifBlank { null } else mediaUrisList.firstOrNull(),
+                            mediaUris = mediaUrisList,
                             thumbnailUri = if (o.has("thumbnailUri") && !o.isNull("thumbnailUri")) o.getString("thumbnailUri") else null,
                             videoCropAspect = if (o.has("videoCropAspect") && !o.isNull("videoCropAspect")) o.getString("videoCropAspect") else null,
                             trimStartMs = o.optLong("trimStartMs", 0L),
@@ -4830,10 +5087,14 @@ class StarPulseRepository(contextParam: Context? = null) {
                             sharesCount = o.optInt("sharesCount", 0),
                             savesCount = o.optInt("savesCount", 0),
                             repostsCount = o.optInt("repostsCount", 0),
-                            isLiked = o.optBoolean("isLiked", false),
+                            isLiked = if (likedByList.isNotEmpty()) activeUid in likedByList else o.optBoolean("isLiked", false),
+                            likedByUserIds = likedByList,
                             isSaved = o.optBoolean("isSaved", false),
                             isPinned = o.optBoolean("isPinned", false),
                             privacy = PostPrivacy.fromWire(o.optString("privacy", "PUBLIC")),
+                            storyAudience = sAudience,
+                            storyExpiresAtMs = sExpires,
+                            collaborators = restoredCollabs,
                             timestampText = o.optString("timestampText", "Recently"),
                             comments = run {
                                 val commList = mutableListOf<Comment>()
@@ -4852,7 +5113,8 @@ class StarPulseRepository(contextParam: Context? = null) {
                                                 timestampText = cObj.optString("timestampText", "Just now"),
                                                 likesCount = cObj.optInt("likesCount", 0),
                                                 isLiked = cObj.optBoolean("isLiked", false),
-                                                isPinned = cObj.optBoolean("isPinned", false)
+                                                isPinned = cObj.optBoolean("isPinned", false),
+                                                authorId = cObj.optString("authorId", "")
                                             )
                                         )
                                     }
@@ -4868,8 +5130,54 @@ class StarPulseRepository(contextParam: Context? = null) {
                         val uniqueRestored = restoredPosts.filter { it.id !in existingIds }
                         uniqueRestored + currentList
                     }
+                    val restoredStories = restoredPosts.filter { it.type == PostType.STORY && !it.isStoryExpired }
+                    if (restoredStories.isNotEmpty()) {
+                        _stories.update { curStories ->
+                            val existingStoryIds = curStories.map { it.id }.toSet()
+                            restoredStories.filter { it.id !in existingStoryIds } + curStories
+                        }
+                    }
                 }
             }
+
+            // Restore Collaborations
+            try {
+                val collabsJson = prefs.getString("saved_collaborations_json", null)
+                if (collabsJson != null) {
+                    val cArr = org.json.JSONArray(collabsJson)
+                    val restoredCollabs = mutableListOf<PostCollaboration>()
+                    for (i in 0 until cArr.length()) {
+                        val co = cArr.getJSONObject(i)
+                        val cType = try { PostType.valueOf(co.optString("contentType", "PHOTO")) } catch (_: Exception) { PostType.PHOTO }
+                        val cStatus = try { CollaborationStatus.valueOf(co.optString("status", "PENDING")) } catch (_: Exception) { CollaborationStatus.PENDING }
+                        restoredCollabs.add(
+                            PostCollaboration(
+                                id = co.getString("id"),
+                                contentId = co.getString("contentId"),
+                                contentType = cType,
+                                originalCreatorId = co.getString("originalCreatorId"),
+                                originalCreatorName = co.optString("originalCreatorName", ""),
+                                originalCreatorUsername = co.optString("originalCreatorUsername", ""),
+                                originalCreatorAvatarRes = if (co.optInt("originalCreatorAvatarRes", 0) != 0) co.optInt("originalCreatorAvatarRes") else null,
+                                originalCreatorAvatarUri = co.optString("originalCreatorAvatarUri", "").ifBlank { null },
+                                invitedCreatorId = co.getString("invitedCreatorId"),
+                                invitedCreatorName = co.optString("invitedCreatorName", ""),
+                                invitedCreatorUsername = co.optString("invitedCreatorUsername", ""),
+                                invitedCreatorAvatarRes = if (co.optInt("invitedCreatorAvatarRes", 0) != 0) co.optInt("invitedCreatorAvatarRes") else null,
+                                invitedCreatorAvatarUri = co.optString("invitedCreatorAvatarUri", "").ifBlank { null },
+                                contentPreview = co.optString("contentPreview", ""),
+                                contentMediaUri = co.optString("contentMediaUri", "").ifBlank { null },
+                                postPrivacy = PostPrivacy.fromWire(co.optString("postPrivacy", "PUBLIC")),
+                                status = cStatus,
+                                createdAtMs = co.optLong("createdAtMs", System.currentTimeMillis()),
+                                updatedAtMs = co.optLong("updatedAtMs", System.currentTimeMillis()),
+                                respondedAtMs = co.optLong("respondedAtMs", 0L)
+                            )
+                        )
+                    }
+                    _collaborations.value = restoredCollabs
+                }
+            } catch (_: Exception) {}
 
             // Restore drafts (Requirement 2)
             try {
@@ -4889,6 +5197,16 @@ class StarPulseRepository(contextParam: Context? = null) {
                         val mArr = o.optJSONArray("mentions")
                         if (mArr != null) {
                             for (j in 0 until mArr.length()) mentionsList.add(mArr.getString(j))
+                        }
+                        val draftMediaUris = mutableListOf<String>()
+                        val dmuArr = o.optJSONArray("mediaUris")
+                        if (dmuArr != null) {
+                            for (j in 0 until dmuArr.length()) draftMediaUris.add(dmuArr.getString(j))
+                        }
+                        val draftCollabs = mutableListOf<String>()
+                        val dcArr = o.optJSONArray("collaboratorUserIds")
+                        if (dcArr != null) {
+                            for (j in 0 until dcArr.length()) draftCollabs.add(dcArr.getString(j))
                         }
                         val draftAudio = if (o.has("audioTrack") && !o.isNull("audioTrack")) {
                             val aObj = o.getJSONObject("audioTrack")
@@ -4916,8 +5234,11 @@ class StarPulseRepository(contextParam: Context? = null) {
                                 hashtags = hashtagsList,
                                 mentions = mentionsList,
                                 mediaUri = if (o.has("mediaUri") && !o.isNull("mediaUri")) o.getString("mediaUri") else null,
+                                mediaUris = draftMediaUris,
                                 savedAtText = o.optString("savedAtText", "Saved draft"),
-                                audioTrack = draftAudio
+                                audioTrack = draftAudio,
+                                privacy = PostPrivacy.fromWire(o.optString("privacy", "PUBLIC")),
+                                collaboratorUserIds = draftCollabs
                             )
                         )
                     }
@@ -5066,7 +5387,8 @@ class StarPulseRepository(contextParam: Context? = null) {
                             taskId = o.optString("taskId", "").ifEmpty { null },
                             recipientUserId = o.optString("recipientUserId", ""),
                             threshold = o.optInt("threshold", 0),
-                            createdAtEpochMs = o.optLong("createdAtEpochMs", System.currentTimeMillis())
+                            createdAtEpochMs = o.optLong("createdAtEpochMs", System.currentTimeMillis()),
+                            collaborationId = o.optString("collaborationId", "").ifEmpty { null }
                         )
                     )
                 }
@@ -5553,6 +5875,9 @@ class StarPulseRepository(contextParam: Context? = null) {
 
         val currentMe = _currentUser.value
         val currentAccounts = _savedAccounts.value.toMutableList()
+        if (!currentMe.isGuest && currentAccounts.none { it.id == currentMe.id }) {
+            currentAccounts.add(currentMe)
+        }
         val existingIdx = currentAccounts.indexOfFirst { it.id == newUser.id || it.username.equals(newUser.username, ignoreCase = true) }
         if (existingIdx >= 0) {
             currentAccounts[existingIdx] = newUser
@@ -5561,10 +5886,11 @@ class StarPulseRepository(contextParam: Context? = null) {
         }
         _savedAccounts.value = currentAccounts
         _currentUser.value = newUser
+        _posts.update { list -> list.map { it.copy(isLiked = it.isLikedBy(newUser.id)) } }
 
         _creators.update { list ->
             val updated = list.filter { it.id != newUser.id }
-            if (updated.none { it.id == currentMe.id }) updated + currentMe else updated
+            if (updated.none { it.id == currentMe.id } && !currentMe.isGuest) updated + currentMe else updated
         }
         refreshConversationsForCurrentUser()
 
@@ -5632,6 +5958,9 @@ class StarPulseRepository(contextParam: Context? = null) {
 
         val currentMe = _currentUser.value
         val currentAccounts = _savedAccounts.value.toMutableList()
+        if (!currentMe.isGuest && currentAccounts.none { it.id == currentMe.id }) {
+            currentAccounts.add(currentMe)
+        }
         val existingIdx = currentAccounts.indexOfFirst { it.id == targetUser.id }
         if (existingIdx >= 0) {
             currentAccounts[existingIdx] = targetUser
@@ -5640,10 +5969,11 @@ class StarPulseRepository(contextParam: Context? = null) {
         }
         _savedAccounts.value = currentAccounts
         _currentUser.value = targetUser
+        _posts.update { list -> list.map { it.copy(isLiked = it.isLikedBy(targetUser.id)) } }
 
         _creators.update { list ->
             val updated = list.filter { it.id != targetUser.id }
-            if (updated.none { it.id == currentMe.id }) updated + currentMe else updated
+            if (updated.none { it.id == currentMe.id } && !currentMe.isGuest) updated + currentMe else updated
         }
         refreshConversationsForCurrentUser()
 
@@ -6011,11 +6341,12 @@ class StarPulseRepository(contextParam: Context? = null) {
 
         // 2. Switch to target account
         _currentUser.value = target
+        _posts.update { list -> list.map { it.copy(isLiked = it.isLikedBy(target.id)) } }
 
         // 3. Keep other account in creators list for cross-profile access
         _creators.update { list ->
             val updated = list.filter { it.id != target.id }
-            if (updated.none { it.id == currentMe.id }) updated + currentMe else updated
+            if (updated.none { it.id == currentMe.id } && !currentMe.isGuest) updated + currentMe else updated
         }
         refreshConversationsForCurrentUser()
 
@@ -6045,7 +6376,16 @@ class StarPulseRepository(contextParam: Context? = null) {
             } catch (_: Exception) {}
         }
 
-        _posts.update { list -> list.filter { it.authorId != userId } }
+        _posts.update { list ->
+            list.filter { it.authorId != userId }.map { post ->
+                if (post.collaborators.any { it.userId == userId }) {
+                    post.copy(collaborators = post.collaborators.filterNot { it.userId == userId })
+                } else post
+            }
+        }
+        _collaborations.update { list ->
+            list.filterNot { it.originalCreatorId == userId || it.invitedCreatorId == userId }
+        }
         val remaining = _savedAccounts.value.filter { it.id != userId }
         _savedAccounts.value = remaining
 
@@ -6155,6 +6495,8 @@ class StarPulseRepository(contextParam: Context? = null) {
             NotifType.STORY_MILESTONE, NotifType.REEL_MILESTONE, NotifType.STREAK_MILESTONE -> currentPrefs.tasksAndRewards
             NotifType.LIVE_STARTED -> currentPrefs.liveNotifications
             NotifType.SYSTEM_ANNOUNCEMENT, NotifType.SECURITY_ALERT -> currentPrefs.systemAnnouncements
+            NotifType.COLLAB_INVITE, NotifType.COLLAB_ACCEPTED,
+            NotifType.COLLAB_DECLINED, NotifType.COLLAB_LEFT -> true
             else -> true
         }
         if (!isAllowed) return
@@ -6418,7 +6760,11 @@ class StarPulseRepository(contextParam: Context? = null) {
             (post.caption.contains(trimmed, ignoreCase = true) ||
              post.hashtags.any { h -> h.contains(trimmed, ignoreCase = true) } ||
              post.authorUsername.contains(cleanCreatorQuery, ignoreCase = true) ||
-             post.authorName.contains(trimmed, ignoreCase = true))
+             post.authorName.contains(trimmed, ignoreCase = true) ||
+             post.collaborators.any { c ->
+                 c.username.contains(cleanCreatorQuery, ignoreCase = true) ||
+                     c.name.contains(trimmed, ignoreCase = true)
+             })
         }.distinctBy { it.id }
 
         // 3. Reels & Short Videos (REEL, STAR_CLIP)
@@ -6428,7 +6774,11 @@ class StarPulseRepository(contextParam: Context? = null) {
             (post.caption.contains(trimmed, ignoreCase = true) ||
              post.hashtags.any { h -> h.contains(trimmed, ignoreCase = true) } ||
              post.authorUsername.contains(cleanCreatorQuery, ignoreCase = true) ||
-             post.authorName.contains(trimmed, ignoreCase = true))
+             post.authorName.contains(trimmed, ignoreCase = true) ||
+             post.collaborators.any { c ->
+                 c.username.contains(cleanCreatorQuery, ignoreCase = true) ||
+                     c.name.contains(trimmed, ignoreCase = true)
+             })
         }.distinctBy { it.id }
 
         // 4. Categories
@@ -6454,8 +6804,25 @@ class StarPulseRepository(contextParam: Context? = null) {
         )
     }
 
+    private fun collaboratorsToJsonArray(collaborators: List<CollaboratorSummary>): org.json.JSONArray {
+        val arr = org.json.JSONArray()
+        collaborators.forEach { c ->
+            arr.put(JSONObject().apply {
+                put("userId", c.userId)
+                put("name", c.name)
+                put("username", c.username)
+                put("avatarUri", c.avatarUri ?: "")
+                put("avatarRes", c.avatarRes ?: JSONObject.NULL)
+                put("hasVipStar", c.hasVipStar)
+                put("isVerified", c.isVerified)
+            })
+        }
+        return arr
+    }
+
     private fun syncPostToBackend(post: Post) {
-        if (isTestEnvironment()) return
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) return
+        val me = _currentUser.value
         scope.launch(Dispatchers.IO) {
             try {
                 val payload = JSONObject().apply {
@@ -6467,7 +6834,10 @@ class StarPulseRepository(contextParam: Context? = null) {
                     put("caption", post.caption)
                     put("hashtags", org.json.JSONArray(post.hashtags))
                     put("mentions", org.json.JSONArray(post.mentions))
-                    put("mediaUri", post.mediaUri ?: "")
+                    put("mediaUri", post.mediaUri ?: post.effectiveMediaUris.firstOrNull() ?: "")
+                    put("mediaUris", org.json.JSONArray(post.effectiveMediaUris))
+                    put("collaborators", collaboratorsToJsonArray(post.collaborators))
+                    put("likedByUserIds", org.json.JSONArray(post.likedByUserIds))
                     put("thumbnailUri", post.thumbnailUri ?: "")
                     put("videoDurationSeconds", post.videoDurationSeconds)
                     put("videoCropAspect", post.videoCropAspect ?: "")
@@ -6475,11 +6845,12 @@ class StarPulseRepository(contextParam: Context? = null) {
                     put("trimEndMs", post.trimEndMs)
                     put("privacy", post.privacy.name)
                 }
-                val req = Request.Builder()
+                val reqBuilder = Request.Builder()
                     .url(getProxyEndpoint("/api/posts"))
+                    .addHeader("X-User-Id", me.id)
                     .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpApiClient.newCall(req).execute().close()
+                me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                httpApiClient.newCall(reqBuilder.build()).execute().close()
             } catch (_: Exception) {}
         }
     }
@@ -6493,7 +6864,7 @@ class StarPulseRepository(contextParam: Context? = null) {
         val user = if (userId == _currentUser.value.id) _currentUser.value else _creators.value.find { it.id == userId } ?: _currentUser.value
         val userInterests = user.selectedCategories
 
-        // Base candidate posts (strictly honoring PostPrivacy & block restrictions)
+        // Base candidate posts (strictly honoring PostPrivacy & block restrictions across all creators)
         var candidatePosts = _posts.value.filter { canViewerSeePost(userId, it) }
 
         // Category filter if selected and not "All"
@@ -6501,9 +6872,9 @@ class StarPulseRepository(contextParam: Context? = null) {
             val cleanCat = category.trim()
             val tagCat = cleanCat.replace(" ", "")
             candidatePosts = candidatePosts.filter { post ->
-                val author = _creators.value.find { c -> c.id == post.authorId }
+                val authors = post.allCreatorIds().mapNotNull { cid -> getUserById(cid) }
                 post.hashtags.any { h -> h.equals(cleanCat, ignoreCase = true) || h.equals(tagCat, ignoreCase = true) || h.contains(cleanCat, ignoreCase = true) } ||
-                (author != null && author.selectedCategories.any { cat -> cat.equals(cleanCat, ignoreCase = true) }) ||
+                authors.any { author -> author.selectedCategories.any { cat -> cat.equals(cleanCat, ignoreCase = true) } } ||
                 post.caption.contains(cleanCat, ignoreCase = true)
             }
         }
@@ -6701,10 +7072,16 @@ class StarPulseRepository(contextParam: Context? = null) {
         textOverlays: List<StoryTextOverlay> = emptyList(),
         musicVolume: Float = 1.0f,
         originalAudioVolume: Float = 1.0f,
-        isOriginalMuted: Boolean = false
+        isOriginalMuted: Boolean = false,
+        mediaUris: List<String> = emptyList(),
+        invitedCollaboratorIds: List<String> = emptyList()
     ): Post {
         val me = _currentUser.value
         val now = System.currentTimeMillis()
+        val normalizedMediaList = (mediaUris + listOfNotNull(mediaUri))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
         val story = Post(
             id = "story_${me.id}_$now",
             authorId = me.id,
@@ -6718,7 +7095,8 @@ class StarPulseRepository(contextParam: Context? = null) {
             type = PostType.STORY,
             caption = caption.ifBlank { "Moments on AKASH SOCIAL ✨ #DailyStory" },
             hashtags = listOf("#DailyStory", "#AkashSocial"),
-            mediaUri = mediaUri,
+            mediaUri = mediaUri ?: normalizedMediaList.firstOrNull(),
+            mediaUris = normalizedMediaList,
             mediaRes = mediaRes,
             videoDurationSeconds = durationSeconds,
             reachCount = (25..50).random().toLong(),
@@ -6750,6 +7128,10 @@ class StarPulseRepository(contextParam: Context? = null) {
             snippet = caption
         )
 
+        invitedCollaboratorIds.distinct().forEach { targetCreatorId ->
+            inviteCollaborator(story.id, targetCreatorId)
+        }
+
         saveAllState()
         syncStoryToBackend(story)
         return story
@@ -6759,6 +7141,13 @@ class StarPulseRepository(contextParam: Context? = null) {
         val me = _currentUser.value
         _stories.update { it.filter { s -> !(s.id == storyId && s.authorId == me.id) } }
         _posts.update { it.filter { p -> !(p.id == storyId && p.authorId == me.id) } }
+        _collaborations.update { list ->
+            list.map { c ->
+                if (c.contentId == storyId && c.status == CollaborationStatus.PENDING) {
+                    c.copy(status = CollaborationStatus.CANCELLED, updatedAtMs = System.currentTimeMillis())
+                } else c
+            }
+        }
         saveAllState()
         syncDeleteStoryToBackend(storyId)
     }
@@ -6810,16 +7199,19 @@ class StarPulseRepository(contextParam: Context? = null) {
         val restricted = _restrictedUserIds.value
         val now = System.currentTimeMillis()
         return _stories.value.filter { story ->
-            if (story.authorId in blocked || story.authorId in restricted) return@filter false
+            val creatorIds = story.allCreatorIds()
+            if (creatorIds.any { it in blocked || it in restricted }) return@filter false
+            val creatorsInvolved = creatorIds.mapNotNull { getUserById(it) }
+            if (creatorsInvolved.any { it.isBlocked || it.isRestricted }) return@filter false
             if (story.storyExpiresAtMs > 0L && now > story.storyExpiresAtMs) return@filter false
-            if (story.authorId == me.id) return@filter true
-            val creator = _creators.value.find { it.id == story.authorId }
-            if (creator != null && creator.isRestricted) return@filter false
-            if (creator?.privacySettings?.isPrivateAccount == true && !creator.isFriend) return@filter false
+            if (story.includesCreator(me.id)) return@filter true
+            if (creatorsInvolved.any { it.privacySettings.isPrivateAccount && !it.isFriend && !it.isCurrentUserFan && !it.isFanOfCurrentUser }) {
+                return@filter false
+            }
             when (story.storyAudience) {
                 StoryAudience.PRIVATE -> false
                 StoryAudience.FANS_FRIENDS -> {
-                    creator?.isFriend == true || creator?.isCurrentUserFan == true || creator?.isFanOfCurrentUser == true
+                    creatorsInvolved.any { it.isFriend || it.isCurrentUserFan || it.isFanOfCurrentUser }
                 }
                 StoryAudience.PUBLIC -> true
             }
@@ -6827,6 +7219,8 @@ class StarPulseRepository(contextParam: Context? = null) {
     }
 
     private fun syncStoryToBackend(story: Post) {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) return
+        val me = _currentUser.value
         scope.launch(Dispatchers.IO) {
             try {
                 val payload = JSONObject().apply {
@@ -6838,7 +7232,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                     put("authorAvatarUri", story.authorAvatarUri ?: "")
                     put("authorHasVipStar", story.authorHasVipStar)
                     put("caption", story.caption)
-                    put("mediaUri", story.mediaUri ?: "")
+                    put("mediaUri", story.mediaUri ?: story.effectiveMediaUris.firstOrNull() ?: "")
+                    put("mediaUris", org.json.JSONArray(story.effectiveMediaUris))
+                    put("collaborators", collaboratorsToJsonArray(story.collaborators))
                     put("mediaRes", story.mediaRes ?: JSONObject.NULL)
                     put("durationSeconds", story.videoDurationSeconds)
                     put("storyAudience", story.storyAudience.name)
@@ -6871,16 +7267,18 @@ class StarPulseRepository(contextParam: Context? = null) {
                         })
                     }
                 }
-                val req = Request.Builder()
+                val reqBuilder = Request.Builder()
                     .url(getProxyEndpoint("/api/stories"))
+                    .addHeader("X-User-Id", me.id)
                     .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpApiClient.newCall(req).execute().close()
+                me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                httpApiClient.newCall(reqBuilder.build()).execute().close()
             } catch (_: Exception) {}
         }
     }
 
     private fun syncStoryViewToBackend(storyId: String, viewer: StoryViewer) {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) return
         scope.launch(Dispatchers.IO) {
             try {
                 val payload = JSONObject().apply {
@@ -6900,6 +7298,7 @@ class StarPulseRepository(contextParam: Context? = null) {
     }
 
     private fun syncDeleteStoryToBackend(storyId: String) {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) return
         scope.launch(Dispatchers.IO) {
             try {
                 val payload = JSONObject().apply {
@@ -6918,21 +7317,26 @@ class StarPulseRepository(contextParam: Context? = null) {
     // --- POST PRIVACY & CLOSE FRIENDS ENFORCEMENT ---
 
     fun canViewerSeePost(viewerId: String, post: Post): Boolean {
-        if (post.authorId in _blockedUserIds.value || post.authorId in _restrictedUserIds.value) return false
-        if (post.authorId == viewerId) return true
-        val author = getUserById(post.authorId)
-        if (author != null && (author.isBlocked || author.isRestricted)) return false
+        val creatorIds = post.allCreatorIds()
+        if (creatorIds.any { it in _blockedUserIds.value || it in _restrictedUserIds.value }) return false
+        val creatorsInvolved = creatorIds.mapNotNull { getUserById(it) }
+        if (creatorsInvolved.any { it.isBlocked || it.isRestricted }) return false
+        if (post.includesCreator(viewerId)) return true
+
+        val anyPrivateBlocksViewer = creatorsInvolved.any { creator ->
+            creator.privacySettings.isPrivateAccount &&
+                !(creator.isFriend || creator.isCurrentUserFan || creator.isFanOfCurrentUser)
+        }
+
         return when (post.privacy) {
-            PostPrivacy.PUBLIC -> {
-                if (author?.privacySettings?.isPrivateAccount == true) {
-                    author.isFriend || author.isCurrentUserFan || author.isFanOfCurrentUser
-                } else true
-            }
+            PostPrivacy.PUBLIC -> !anyPrivateBlocksViewer
             PostPrivacy.PRIVATE -> {
-                author != null && (author.isFriend || (author.isCurrentUserFan && author.isFanOfCurrentUser))
+                !anyPrivateBlocksViewer &&
+                    creatorsInvolved.any { it.isFriend || (it.isCurrentUserFan && it.isFanOfCurrentUser) }
             }
             PostPrivacy.CLOSE_FRIENDS -> {
-                author != null && viewerId in author.closeFriendsIds
+                val owner = getUserById(post.authorId)
+                owner != null && viewerId in owner.closeFriendsIds && !anyPrivateBlocksViewer
             }
         }
     }
@@ -6940,6 +7344,575 @@ class StarPulseRepository(contextParam: Context? = null) {
     fun getPostByIdVisible(postId: String): Post? {
         val post = _posts.value.find { it.id == postId } ?: return null
         return if (canViewerSeePost(_currentUser.value.id, post)) post else null
+    }
+
+    // =========================================================================
+    // CREATOR COLLABORATION SYSTEM (CO-AUTHORED POSTS, REELS & STORIES)
+    // =========================================================================
+
+    fun isRegisteredNonGuestUser(user: User = _currentUser.value): Boolean {
+        return !user.isGuest && !user.id.startsWith("guest_") && user.id.isNotBlank() && user.username.isNotBlank()
+    }
+
+    fun searchCollaboratorCandidates(query: String, triggerBackendFetch: Boolean = true): List<User> {
+        val me = _currentUser.value
+        val clean = query.removePrefix("@").trim()
+        if (triggerBackendFetch && (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) && clean.length >= 2) {
+            scope.launch(Dispatchers.IO) {
+                searchCreatorsFromBackendAsync(clean)
+            }
+        }
+        val candidates = allKnownCreators().filter { user ->
+            user.id != me.id &&
+                !user.isGuest &&
+                !user.id.startsWith("guest_") &&
+                isCreatorVisibleToCurrentUser(user)
+        }
+        if (clean.isEmpty()) {
+            return candidates.sortedByDescending { it.fansCount }
+        }
+        return candidates
+            .filter { user ->
+                user.displayUsername.contains(clean, ignoreCase = true) ||
+                    user.name.contains(clean, ignoreCase = true) ||
+                    user.bio.contains(clean, ignoreCase = true)
+            }
+            .sortedWith(
+                compareByDescending<User> { it.displayUsername.startsWith(clean, ignoreCase = true) }
+                    .thenByDescending { it.name.startsWith(clean, ignoreCase = true) }
+                    .thenByDescending { it.fansCount }
+            )
+    }
+
+    fun getCollaborationsForContent(contentId: String): List<PostCollaboration> {
+        return _collaborations.value.filter { it.contentId == contentId }
+    }
+
+    fun getPostsForProfile(userId: String): List<Post> {
+        val viewerId = _currentUser.value.id
+        return _posts.value
+            .filter { post ->
+                post.type != PostType.STORY &&
+                    post.includesCreator(userId) &&
+                    canViewerSeePost(viewerId, post)
+            }
+            .distinctBy { it.id }
+    }
+
+    private fun buildCollaboratorSummary(user: User): CollaboratorSummary {
+        return CollaboratorSummary(
+            userId = user.id,
+            name = user.name,
+            username = user.displayUsername,
+            avatarUri = user.avatarUri,
+            avatarRes = user.avatarDrawableRes,
+            hasVipStar = user.vipStarActive,
+            isVerified = user.isVerified
+        )
+    }
+
+    fun inviteCollaborator(contentId: String, invitedUserId: String): Result<PostCollaboration> {
+        val me = _currentUser.value
+        if (!isRegisteredNonGuestUser(me)) {
+            val err = "Sign in with a registered creator account to invite collaborators."
+            _collaborationActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        val post = _posts.value.find { it.id == contentId } ?: _stories.value.find { it.id == contentId }
+            ?: return Result.failure(IllegalArgumentException("Content not found."))
+        if (post.authorId != me.id) {
+            val err = "Only the original creator can invite collaborators."
+            _collaborationActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        if (invitedUserId == me.id) {
+            val err = "You cannot invite yourself as a collaborator."
+            _collaborationActionError.value = err
+            return Result.failure(IllegalArgumentException(err))
+        }
+        val target = getUserById(invitedUserId)
+            ?: return Result.failure(IllegalArgumentException("Creator account not found."))
+        if (target.isGuest || target.id.startsWith("guest_")) {
+            val err = "Guest accounts cannot be invited to collaborate."
+            _collaborationActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        if (isUserBlocked(target.id) || target.isBlocked || target.isRestricted || target.id in _restrictedUserIds.value) {
+            val err = "Cannot collaborate with a blocked or restricted creator."
+            _collaborationActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        val duplicateActive = _collaborations.value.any {
+            it.contentId == contentId &&
+                it.invitedCreatorId == invitedUserId &&
+                (it.status == CollaborationStatus.PENDING || it.status == CollaborationStatus.ACCEPTED)
+        }
+        if (duplicateActive) {
+            val err = "Collaboration invite already active for @${target.displayUsername}."
+            _collaborationActionError.value = err
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val now = System.currentTimeMillis()
+        val formatLabel = when (post.type) {
+            PostType.REEL, PostType.STAR_CLIP -> "a reel"
+            PostType.STORY -> "a story"
+            else -> "a post"
+        }
+        val collab = PostCollaboration(
+            id = "collab_${contentId}_${invitedUserId}_$now",
+            contentId = contentId,
+            contentType = post.type,
+            originalCreatorId = me.id,
+            originalCreatorName = me.name,
+            originalCreatorUsername = me.displayUsername,
+            originalCreatorAvatarUri = me.avatarUri,
+            invitedCreatorId = target.id,
+            invitedCreatorName = target.name,
+            invitedCreatorUsername = target.displayUsername,
+            invitedCreatorAvatarUri = target.avatarUri,
+            status = CollaborationStatus.PENDING,
+            contentPreview = post.caption.ifBlank { formatLabel.replaceFirstChar { it.uppercase() } }.take(120),
+            contentMediaUri = post.thumbnailUri ?: post.effectiveMediaUris.firstOrNull(),
+            postPrivacy = post.privacy,
+            createdAtMs = now,
+            updatedAtMs = now
+        )
+        _collaborations.update { listOf(collab) + it }
+        _collaborationActionError.value = null
+
+        postNotification(
+            NotificationItem(
+                id = "notif_collab_invite_${collab.id}",
+                type = NotifType.COLLAB_INVITE,
+                title = "${me.name} invited you to collaborate on $formatLabel.",
+                description = post.caption.take(80).ifBlank { "Tap Accept to co-author 50/50 on @${me.displayUsername}'s $formatLabel." },
+                timestampText = "Just now",
+                actorUser = me,
+                postId = contentId,
+                collaborationId = collab.id,
+                isRead = false,
+                recipientUserId = target.id
+            )
+        )
+        saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                inviteCollaboratorOnBackendAsync(collab)
+            }
+        }
+        return Result.success(collab)
+    }
+
+    fun respondToCollaboration(collaborationId: String, accept: Boolean): Result<PostCollaboration> {
+        val me = _currentUser.value
+        if (!isRegisteredNonGuestUser(me)) {
+            val err = "Sign in with a registered creator account to respond."
+            _collaborationActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        val existing = _collaborations.value.find { it.id == collaborationId }
+            ?: return Result.failure(IllegalArgumentException("Collaboration invite not found."))
+        if (existing.invitedCreatorId != me.id) {
+            val err = "Only the invited creator can respond to this invitation."
+            _collaborationActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        if (existing.status != CollaborationStatus.PENDING) {
+            val err = "This invitation is no longer pending."
+            _collaborationActionError.value = err
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val now = System.currentTimeMillis()
+        val newStatus = if (accept) CollaborationStatus.ACCEPTED else CollaborationStatus.DECLINED
+        val updatedCollab = existing.copy(status = newStatus, updatedAtMs = now)
+        _collaborations.update { list -> list.map { if (it.id == collaborationId) updatedCollab else it } }
+
+        if (accept) {
+            val summary = buildCollaboratorSummary(me)
+            _posts.update { list ->
+                list.map { post ->
+                    if (post.id == existing.contentId && post.collaborators.none { it.userId == me.id }) {
+                        post.copy(collaborators = post.collaborators + summary)
+                    } else post
+                }
+            }
+            _stories.update { list ->
+                list.map { story ->
+                    if (story.id == existing.contentId && story.collaborators.none { it.userId == me.id }) {
+                        story.copy(collaborators = story.collaborators + summary)
+                    } else story
+                }
+            }
+            postNotification(
+                NotificationItem(
+                    id = "notif_collab_accept_${collaborationId}_$now",
+                    type = NotifType.COLLAB_ACCEPTED,
+                    title = "${me.name} accepted your collaboration invite 🤝",
+                    description = "Your 50/50 co-authored content is now shared across both profiles.",
+                    timestampText = "Just now",
+                    actorUser = me,
+                    postId = existing.contentId,
+                    collaborationId = collaborationId,
+                    isRead = false,
+                    recipientUserId = existing.originalCreatorId
+                )
+            )
+        } else {
+            postNotification(
+                NotificationItem(
+                    id = "notif_collab_decline_${collaborationId}_$now",
+                    type = NotifType.COLLAB_DECLINED,
+                    title = "${me.name} declined your collaboration invite",
+                    description = existing.contentPreview.take(60),
+                    timestampText = "Just now",
+                    actorUser = me,
+                    postId = existing.contentId,
+                    collaborationId = collaborationId,
+                    isRead = false,
+                    recipientUserId = existing.originalCreatorId
+                )
+            )
+        }
+
+        _notifications.update { list ->
+            list.map { n -> if (n.collaborationId == collaborationId && n.recipientUserId == me.id) n.copy(isRead = true) else n }
+        }
+        _collaborationActionError.value = null
+        saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                respondToCollaborationOnBackendAsync(collaborationId, accept)
+            }
+        }
+        return Result.success(updatedCollab)
+    }
+
+    fun cancelCollaborationInvite(collaborationId: String): Result<PostCollaboration> {
+        val me = _currentUser.value
+        val existing = _collaborations.value.find { it.id == collaborationId }
+            ?: return Result.failure(IllegalArgumentException("Collaboration invite not found."))
+        if (existing.originalCreatorId != me.id) {
+            return Result.failure(SecurityException("Only the original creator can cancel an invite."))
+        }
+        if (existing.status != CollaborationStatus.PENDING) {
+            return Result.failure(IllegalStateException("Only pending invitations can be cancelled."))
+        }
+        val updated = existing.copy(status = CollaborationStatus.CANCELLED, updatedAtMs = System.currentTimeMillis())
+        _collaborations.update { list -> list.map { if (it.id == collaborationId) updated else it } }
+        saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                cancelCollaborationOnBackendAsync(collaborationId)
+            }
+        }
+        return Result.success(updated)
+    }
+
+    fun leaveCollaboration(collaborationId: String): Result<PostCollaboration> {
+        val me = _currentUser.value
+        val existing = _collaborations.value.find { it.id == collaborationId }
+            ?: return Result.failure(IllegalArgumentException("Collaboration not found."))
+        if (existing.invitedCreatorId != me.id) {
+            return Result.failure(SecurityException("Only the collaborating creator can leave this collaboration."))
+        }
+        if (existing.status != CollaborationStatus.ACCEPTED) {
+            return Result.failure(IllegalStateException("Only active collaborations can be left."))
+        }
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(status = CollaborationStatus.LEFT, updatedAtMs = now)
+        _collaborations.update { list -> list.map { if (it.id == collaborationId) updated else it } }
+        // Remove co-creator attribution while keeping canonical original post completely intact
+        _posts.update { list ->
+            list.map { post ->
+                if (post.id == existing.contentId) {
+                    post.copy(collaborators = post.collaborators.filterNot { it.userId == me.id })
+                } else post
+            }
+        }
+        _stories.update { list ->
+            list.map { story ->
+                if (story.id == existing.contentId) {
+                    story.copy(collaborators = story.collaborators.filterNot { it.userId == me.id })
+                } else story
+            }
+        }
+        postNotification(
+            NotificationItem(
+                id = "notif_collab_left_${collaborationId}_$now",
+                type = NotifType.COLLAB_LEFT,
+                title = "${me.name} left the collaboration",
+                description = "Your original post remains published on your profile.",
+                timestampText = "Just now",
+                actorUser = me,
+                postId = existing.contentId,
+                collaborationId = collaborationId,
+                isRead = false,
+                recipientUserId = existing.originalCreatorId
+            )
+        )
+        saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                leaveCollaborationOnBackendAsync(collaborationId)
+            }
+        }
+        return Result.success(updated)
+    }
+
+    private fun syncPostEngagementToBackend(
+        postId: String,
+        action: String,
+        text: String = "",
+        commentId: String? = null
+    ) {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) return
+        scope.launch(Dispatchers.IO) {
+            engagePostOnBackendAsync(postId, action, text, commentId)
+        }
+    }
+
+    suspend fun engagePostOnBackendAsync(
+        postId: String,
+        action: String,
+        text: String = "",
+        commentId: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val payload = JSONObject().apply {
+                put("postId", postId)
+                put("userId", me.id)
+                put("userName", me.name)
+                put("username", me.displayUsername)
+                put("action", action)
+                if (text.isNotBlank()) put("text", text)
+                if (!commentId.isNullOrBlank()) put("commentId", commentId)
+            }
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/posts/engage"))
+                .addHeader("X-User-Id", me.id)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" }).optString("message", "Post engagement failed")
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun inviteCollaboratorOnBackendAsync(collab: PostCollaboration): Result<Unit> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val payload = JSONObject().apply {
+                put("id", collab.id)
+                put("contentId", collab.contentId)
+                put("contentType", collab.contentType.name)
+                put("originalCreatorId", collab.originalCreatorId)
+                put("originalCreatorName", collab.originalCreatorName)
+                put("originalCreatorUsername", collab.originalCreatorUsername)
+                put("invitedCreatorId", collab.invitedCreatorId)
+                put("invitedCreatorName", collab.invitedCreatorName)
+                put("invitedCreatorUsername", collab.invitedCreatorUsername)
+                put("contentPreview", collab.contentPreview)
+                put("contentMediaUri", collab.contentMediaUri ?: "")
+                put("postPrivacy", collab.postPrivacy.name)
+            }
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/collaborations/invite"))
+                .addHeader("X-User-Id", me.id)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" }).optString("message", "Failed to send invite")
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun respondToCollaborationOnBackendAsync(collaborationId: String, accept: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val payload = JSONObject().apply {
+                put("collaborationId", collaborationId)
+                put("userId", me.id)
+                put("accept", accept)
+            }
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/collaborations/respond"))
+                .addHeader("X-User-Id", me.id)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" }).optString("message", "Failed to respond")
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelCollaborationOnBackendAsync(collaborationId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val payload = JSONObject().apply {
+                put("collaborationId", collaborationId)
+                put("userId", me.id)
+            }
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/collaborations/cancel"))
+                .addHeader("X-User-Id", me.id)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" }).optString("message", "Failed to cancel invite")
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveCollaborationOnBackendAsync(collaborationId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val payload = JSONObject().apply {
+                put("collaborationId", collaborationId)
+                put("userId", me.id)
+            }
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/collaborations/leave"))
+                .addHeader("X-User-Id", me.id)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" }).optString("message", "Failed to leave collaboration")
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncCollaborationsFromBackendAsync(): Result<List<PostCollaboration>> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val qUid = java.net.URLEncoder.encode(me.id, "UTF-8")
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/collaborations/list?userId=$qUid"))
+                .addHeader("X-User-Id", me.id)
+                .get()
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(json.optString("message", "Failed to load collaborations")))
+                }
+                val arr = json.optJSONArray("collaborations") ?: org.json.JSONArray()
+                val items = (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val cType = try { PostType.valueOf(o.optString("contentType", "PHOTO")) } catch (_: Exception) { PostType.PHOTO }
+                    val cStatus = try { CollaborationStatus.valueOf(o.optString("status", "PENDING")) } catch (_: Exception) { CollaborationStatus.PENDING }
+                    val cPrivacy = try { PostPrivacy.valueOf(o.optString("postPrivacy", "PUBLIC")) } catch (_: Exception) { PostPrivacy.PUBLIC }
+                    PostCollaboration(
+                        id = o.optString("id"),
+                        contentId = o.optString("contentId"),
+                        contentType = cType,
+                        originalCreatorId = o.optString("originalCreatorId"),
+                        originalCreatorName = o.optString("originalCreatorName"),
+                        originalCreatorUsername = o.optString("originalCreatorUsername"),
+                        originalCreatorAvatarUri = o.optString("originalCreatorAvatarUri").ifBlank { null },
+                        invitedCreatorId = o.optString("invitedCreatorId"),
+                        invitedCreatorName = o.optString("invitedCreatorName"),
+                        invitedCreatorUsername = o.optString("invitedCreatorUsername"),
+                        invitedCreatorAvatarUri = o.optString("invitedCreatorAvatarUri").ifBlank { null },
+                        status = cStatus,
+                        contentPreview = o.optString("contentPreview"),
+                        contentMediaUri = (o.optString("contentMediaUri").ifBlank { o.optString("mediaThumbUri") }).ifBlank { null },
+                        postPrivacy = cPrivacy,
+                        createdAtMs = o.optLong("createdAtMs", 0L),
+                        updatedAtMs = o.optLong("updatedAtMs", 0L)
+                    )
+                }
+                if (items.isNotEmpty()) {
+                    _collaborations.value = items
+                    saveAllState()
+                }
+                Result.success(items)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun searchCreatorsFromBackendAsync(query: String): Result<List<User>> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val qEnc = java.net.URLEncoder.encode(query.removePrefix("@").trim(), "UTF-8")
+            val viewerEnc = java.net.URLEncoder.encode(me.id, "UTF-8")
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/collaborations/creators/search?q=$qEnc&viewerId=$viewerEnc"))
+                .addHeader("X-User-Id", me.id)
+                .get()
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(json.optString("message", "Creator search failed")))
+                }
+                val arr = json.optJSONArray("creators") ?: org.json.JSONArray()
+                val parsed = (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val uid = o.optString("id", "").trim()
+                    val uname = o.optString("username", "").removePrefix("@").trim()
+                    val dname = o.optString("name", "").trim()
+                    if (uid.isBlank() || uname.isBlank() || dname.isBlank()) return@mapNotNull null
+                    User(
+                        id = uid,
+                        name = dname,
+                        username = uname,
+                        bio = o.optString("bio", ""),
+                        avatarUri = o.optString("avatarUrl", "").ifBlank { null },
+                        vipStarActive = o.optBoolean("isVip", false),
+                        isCreator = o.optBoolean("isCreator", true),
+                        isVerified = o.optBoolean("isVerified", false),
+                        privacySettings = UserPrivacySettings(
+                            isPrivateAccount = o.optBoolean("isPrivateAccount", false)
+                        )
+                    )
+                }
+                if (parsed.isNotEmpty()) {
+                    _backendSearchCreators.update { current ->
+                        (parsed + current).distinctBy { it.id }
+                    }
+                }
+                Result.success(parsed)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun isCloseFriend(targetUserId: String): Boolean {
@@ -7013,7 +7986,7 @@ class StarPulseRepository(contextParam: Context? = null) {
     }
 
     private fun syncAuthToBackend(path: String, user: User, password: String) {
-        if (isTestEnvironment()) return
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) return
         scope.launch(Dispatchers.IO) {
             try {
                 val payload = JSONObject().apply {

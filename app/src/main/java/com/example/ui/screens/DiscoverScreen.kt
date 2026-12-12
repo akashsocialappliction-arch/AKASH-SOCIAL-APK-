@@ -95,7 +95,11 @@ fun DiscoverScreen(
                 (it.caption.contains(effectiveSearchQuery, ignoreCase = true) ||
                  it.tags.any { tag -> tag.contains(effectiveSearchQuery, ignoreCase = true) } ||
                  it.author.name.contains(effectiveSearchQuery, ignoreCase = true) ||
-                 it.author.username.contains(effectiveSearchQuery, ignoreCase = true))
+                 it.author.username.contains(effectiveSearchQuery, ignoreCase = true) ||
+                 it.collaborators.any { c ->
+                     c.name.contains(effectiveSearchQuery, ignoreCase = true) ||
+                         c.username.contains(effectiveSearchQuery, ignoreCase = true)
+                 })
             }.distinctBy { it.id }
 
             val matchedReels = posts.filter {
@@ -103,7 +107,11 @@ fun DiscoverScreen(
                 (it.caption.contains(effectiveSearchQuery, ignoreCase = true) ||
                  it.tags.any { tag -> tag.contains(effectiveSearchQuery, ignoreCase = true) } ||
                  it.author.name.contains(effectiveSearchQuery, ignoreCase = true) ||
-                 it.author.username.contains(effectiveSearchQuery, ignoreCase = true))
+                 it.author.username.contains(effectiveSearchQuery, ignoreCase = true) ||
+                 it.collaborators.any { c ->
+                     c.name.contains(effectiveSearchQuery, ignoreCase = true) ||
+                         c.username.contains(effectiveSearchQuery, ignoreCase = true)
+                 })
             }.distinctBy { it.id }
 
             val matchedCategories = ALL_CREATOR_CATEGORIES.map { it.name }.filter {
@@ -897,6 +905,7 @@ fun DiscoverScreen(
                             onPostClick(post.id)
                         },
                         onCreatorClick = { onCreatorClick(post.author.id) },
+                        onCollaboratorClick = onCreatorClick,
                         onMentionClick = onMentionClick,
                         onToggleLike = { onToggleLikePost(post.id) },
                         onToggleSave = { onToggleSavePost(post.id) }
@@ -1107,10 +1116,17 @@ fun PostSearchResultCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = post.author.name,
+                        text = if (post.isSharedCollaboration) {
+                            "${post.author.name} & ${post.collaborators.first().name}"
+                        } else {
+                            post.author.name
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
@@ -1118,12 +1134,16 @@ fun PostSearchResultCard(
                         color = StarPrimary.copy(alpha = 0.2f)
                     ) {
                         Text(
-                            text = post.type.name,
+                            text = if (post.effectiveMediaUris.size > 1) "${post.effectiveMediaUris.size} PHOTOS" else post.type.name,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             color = StarPrimaryLight,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                         )
+                    }
+                    if (post.isSharedCollaboration) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        CollabAttributionBadge(compact = true)
                     }
                 }
                 Text(
@@ -1197,10 +1217,17 @@ fun ReelSearchResultCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = reel.author.name,
+                        text = if (reel.isSharedCollaboration) {
+                            "${reel.author.name} & ${reel.collaborators.first().name}"
+                        } else {
+                            reel.author.name
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
@@ -1214,6 +1241,10 @@ fun ReelSearchResultCard(
                             color = VipGold,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                         )
+                    }
+                    if (reel.isSharedCollaboration) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        CollabAttributionBadge(compact = true)
                     }
                 }
                 Text(
@@ -1238,6 +1269,7 @@ fun ExplorePostCard(
     post: Post,
     onPostClick: () -> Unit,
     onCreatorClick: () -> Unit,
+    onCollaboratorClick: (String) -> Unit = { onCreatorClick() },
     onMentionClick: (String) -> Unit = {},
     onToggleLike: () -> Unit,
     onToggleSave: () -> Unit
@@ -1251,34 +1283,51 @@ fun ExplorePostCard(
             .testTag("explore_post_${post.id}")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            // Header: Author info
+            // Header: Author info (or equal 50/50 collab header)
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onCreatorClick() },
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                UserAvatar(user = post.author, size = 40.dp)
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = post.author.name,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        if (post.author.isPremiumActive() && post.author.isBadgeVisible("vip_star")) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            VerifiedBadge(size = 13.dp)
+                if (post.isSharedCollaboration) {
+                    CollaboratorHeaderRow(
+                        post = post,
+                        onCreatorClick = onCollaboratorClick,
+                        darkSurface = false,
+                        showBadge = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onCreatorClick() },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        UserAvatar(user = post.author, size = 40.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = post.author.name,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (post.author.isPremiumActive() && post.author.isBadgeVisible("vip_star")) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    VerifiedBadge(size = 13.dp)
+                                }
+                            }
+                            Text(
+                                text = "@${post.author.username}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
-                    Text(
-                        text = "@${post.author.username}",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -1289,7 +1338,7 @@ fun ExplorePostCard(
                     }
                 ) {
                     Text(
-                        text = post.type.name,
+                        text = if (post.effectiveMediaUris.size > 1 && post.type == PostType.PHOTO) "CAROUSEL" else post.type.name,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = when (post.type) {
@@ -1327,32 +1376,41 @@ fun ExplorePostCard(
 
             // Media Container
             Spacer(modifier = Modifier.height(10.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(180.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable { onPostClick() }
-                    .testTag("explore_post_media_${post.id}"),
-                contentAlignment = Alignment.Center
-            ) {
-                val media = post.mediaRes
-                if (media != null) {
-                    androidx.compose.foundation.Image(
-                        painter = painterResource(id = media),
-                        contentDescription = post.caption,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (!post.mediaUri.isNullOrBlank() && post.type == PostType.PHOTO) {
-                    AsyncImage(
-                        model = post.mediaUri,
-                        contentDescription = post.caption,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
+            if (post.type == PostType.PHOTO && post.effectiveMediaUris.size > 1) {
+                CarouselMediaPager(
+                    mediaUris = post.effectiveMediaUris,
+                    height = 190.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("explore_post_media_${post.id}")
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onPostClick() }
+                        .testTag("explore_post_media_${post.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val media = post.mediaRes
+                    if (media != null) {
+                        androidx.compose.foundation.Image(
+                            painter = painterResource(id = media),
+                            contentDescription = post.caption,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (!post.mediaUri.isNullOrBlank() && post.type == PostType.PHOTO) {
+                        AsyncImage(
+                            model = post.mediaUri,
+                            contentDescription = post.caption,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
                     // Stylized placeholder for post without media
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1396,6 +1454,7 @@ fun ExplorePostCard(
                         )
                     }
                 }
+            }
             }
 
             Spacer(modifier = Modifier.height(10.dp))

@@ -228,6 +228,19 @@ class StarPulseViewModel(
     val socialNotes = repository.socialNotes
     val stories = repository.stories
 
+    // Creator Collaboration System
+    val collaborations: StateFlow<List<PostCollaboration>> = repository.collaborations
+    val collaborationActionError: StateFlow<String?> = repository.collaborationActionError
+
+    private val _isViewingCollaborationsHub = MutableStateFlow(false)
+    val isViewingCollaborationsHub: StateFlow<Boolean> = _isViewingCollaborationsHub.asStateFlow()
+
+    private val _pendingCreatePrefill = MutableStateFlow<CreatePrefillData?>(null)
+    val pendingCreatePrefill: StateFlow<CreatePrefillData?> = _pendingCreatePrefill.asStateFlow()
+
+    private val _editingPostTarget = MutableStateFlow<Post?>(null)
+    val editingPostTarget: StateFlow<Post?> = _editingPostTarget.asStateFlow()
+
     // Feedback, AI Assistant Triage & Privacy-First Owner AI Review
     val feedbackItems = repository.feedbackItems
     val ownerFeedbackItems = repository.ownerFeedbackItems
@@ -461,6 +474,8 @@ class StarPulseViewModel(
     fun toggleLikePost(postId: String) = repository.toggleLikePost(postId)
     fun toggleSavePost(postId: String) = repository.toggleSavePost(postId)
     fun addComment(postId: String, text: String) = repository.addComment(postId, text)
+    fun togglePinComment(postId: String, commentId: String) = repository.togglePinComment(postId, commentId)
+
     fun createPost(
         type: PostType,
         caption: String,
@@ -473,11 +488,13 @@ class StarPulseViewModel(
         videoCropAspect: String? = null,
         trimStartMs: Long = 0L,
         trimEndMs: Long = 0L,
-        privacy: PostPrivacy = PostPrivacy.PUBLIC
-    ) {
+        privacy: PostPrivacy = PostPrivacy.PUBLIC,
+        mediaUris: List<String> = emptyList(),
+        invitedCollaboratorIds: List<String> = emptyList()
+    ): Post {
         val audio = _selectedAudioForPost.value
         val activeImported = videoRepository.importedVideo.value
-        val finalMediaUri = mediaUri ?: activeImported?.remoteMediaUrl ?: activeImported?.localUri
+        val finalMediaUri = mediaUri ?: mediaUris.firstOrNull() ?: activeImported?.remoteMediaUrl ?: activeImported?.localUri
         val finalThumbUri = thumbnailUri ?: activeImported?.remoteThumbnailUrl ?: activeImported?.selectedThumbnailPath
         val finalCrop = videoCropAspect ?: activeImported?.cropAspect?.name
         val finalTrimStart = if (trimStartMs > 0L) trimStartMs else (activeImported?.trimStartMs ?: 0L)
@@ -486,7 +503,7 @@ class StarPulseViewModel(
             activeImported?.let { ((it.trimEndMs - it.trimStartMs).coerceAtLeast(1000L) / 1000L).toInt() } ?: 0
         }
 
-        repository.createPost(
+        val created = repository.createPost(
             type = type,
             caption = caption,
             hashtags = hashtags,
@@ -499,11 +516,15 @@ class StarPulseViewModel(
             videoCropAspect = finalCrop,
             trimStartMs = finalTrimStart,
             trimEndMs = finalTrimEnd,
-            privacy = privacy
+            privacy = privacy,
+            mediaUris = mediaUris,
+            invitedCollaboratorIds = invitedCollaboratorIds
         )
         _selectedAudioForPost.value = null
+        _pendingCreatePrefill.value = null
         videoRepository.clearImportedVideo()
         _currentTab.value = MainTab.HOME
+        return created
     }
 
     fun saveDraft(
@@ -514,10 +535,13 @@ class StarPulseViewModel(
         mediaRes: Int? = null,
         durationSeconds: Int = 0,
         mediaUri: String? = null,
-        privacy: PostPrivacy = PostPrivacy.PUBLIC
+        privacy: PostPrivacy = PostPrivacy.PUBLIC,
+        mediaUris: List<String> = emptyList(),
+        collaboratorUserIds: List<String> = emptyList()
     ) {
         val audio = _selectedAudioForPost.value
         val activeImported = videoRepository.importedVideo.value
+        val finalUri = mediaUri ?: mediaUris.firstOrNull() ?: activeImported?.remoteMediaUrl ?: activeImported?.localUri
         val draft = com.example.model.DraftPost(
             id = "draft_${System.currentTimeMillis()}",
             authorId = currentUser.value.id,
@@ -525,16 +549,85 @@ class StarPulseViewModel(
             caption = caption,
             hashtags = hashtags,
             mentions = mentions,
-            mediaUri = mediaUri ?: activeImported?.remoteMediaUrl ?: activeImported?.localUri,
+            mediaUri = finalUri,
+            mediaUris = mediaUris,
             audioTrack = audio,
             privacy = privacy,
+            collaboratorUserIds = collaboratorUserIds,
             savedAtText = "Saved Just Now"
         )
         repository.saveDraft(draft)
         _selectedAudioForPost.value = null
+        _pendingCreatePrefill.value = null
         videoRepository.clearImportedVideo()
         _currentTab.value = MainTab.HOME
     }
+
+    // --- Creator Collaboration Controls ---
+    fun openCollaborationsHub() {
+        _isViewingCollaborationsHub.value = true
+        viewModelScope.launch {
+            repository.syncCollaborationsFromBackendAsync()
+        }
+    }
+
+    fun closeCollaborationsHub() {
+        _isViewingCollaborationsHub.value = false
+    }
+
+    fun setCreatePrefill(prefill: CreatePrefillData?) {
+        _pendingCreatePrefill.value = prefill
+    }
+
+    fun clearCreatePrefill() {
+        _pendingCreatePrefill.value = null
+    }
+
+    fun openEditPost(post: Post) {
+        _editingPostTarget.value = post
+    }
+
+    fun closeEditPost() {
+        _editingPostTarget.value = null
+    }
+
+    fun editPost(
+        postId: String,
+        newCaption: String,
+        newHashtags: List<String> = emptyList(),
+        newMentions: List<String> = emptyList(),
+        newPrivacy: PostPrivacy = PostPrivacy.PUBLIC,
+        newMediaUris: List<String>? = null
+    ): Result<Post> {
+        val res = repository.editPost(postId, newCaption, newHashtags, newMentions, newPrivacy, newMediaUris)
+        if (res.isSuccess) {
+            _editingPostTarget.value = res.getOrNull()
+        }
+        return res
+    }
+
+    fun searchCollaboratorCandidates(query: String): List<User> = repository.searchCollaboratorCandidates(query)
+
+    fun inviteCollaborator(contentId: String, invitedUserId: String): Result<PostCollaboration> =
+        repository.inviteCollaborator(contentId, invitedUserId)
+
+    fun respondToCollaboration(collaborationId: String, accept: Boolean): Result<PostCollaboration> =
+        repository.respondToCollaboration(collaborationId, accept)
+
+    fun cancelCollaborationInvite(collaborationId: String): Result<PostCollaboration> =
+        repository.cancelCollaborationInvite(collaborationId)
+
+    fun leaveCollaboration(collaborationId: String): Result<PostCollaboration> =
+        repository.leaveCollaboration(collaborationId)
+
+    fun getPostsForProfile(userId: String): List<Post> = repository.getPostsForProfile(userId)
+
+    fun getCollaborationsForContent(contentId: String): List<PostCollaboration> =
+        repository.getCollaborationsForContent(contentId)
+
+    fun clearCollaborationError() = repository.clearCollaborationError()
+
+    fun isRegisteredNonGuestUser(): Boolean = repository.isRegisteredNonGuestUser()
 
     fun claimTaskReward(taskId: String) = repository.claimTaskReward(taskId)
     fun claimAchievementReward(achId: String) = repository.claimAchievementReward(achId)
@@ -939,7 +1032,9 @@ class StarPulseViewModel(
         textOverlays: List<StoryTextOverlay> = emptyList(),
         musicVolume: Float = 1.0f,
         originalAudioVolume: Float = 1.0f,
-        isOriginalMuted: Boolean = false
+        isOriginalMuted: Boolean = false,
+        mediaUris: List<String> = emptyList(),
+        invitedCollaboratorIds: List<String> = emptyList()
     ): Post {
         val s = repository.createStory(
             caption = caption,
@@ -951,7 +1046,9 @@ class StarPulseViewModel(
             textOverlays = textOverlays,
             musicVolume = musicVolume,
             originalAudioVolume = originalAudioVolume,
-            isOriginalMuted = isOriginalMuted
+            isOriginalMuted = isOriginalMuted,
+            mediaUris = mediaUris,
+            invitedCollaboratorIds = invitedCollaboratorIds
         )
         _isStoryStudioOpen.value = false
         return s

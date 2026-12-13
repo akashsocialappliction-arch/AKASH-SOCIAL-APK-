@@ -241,6 +241,14 @@ class StarPulseViewModel(
     private val _editingPostTarget = MutableStateFlow<Post?>(null)
     val editingPostTarget: StateFlow<Post?> = _editingPostTarget.asStateFlow()
 
+    val tagActionError: StateFlow<String?> = repository.tagActionError
+
+    private val _reshareTargetPost = MutableStateFlow<Post?>(null)
+    val reshareTargetPost: StateFlow<Post?> = _reshareTargetPost.asStateFlow()
+
+    private val _tagPeopleViewerPost = MutableStateFlow<Post?>(null)
+    val tagPeopleViewerPost: StateFlow<Post?> = _tagPeopleViewerPost.asStateFlow()
+
     // Feedback, AI Assistant Triage & Privacy-First Owner AI Review
     val feedbackItems = repository.feedbackItems
     val ownerFeedbackItems = repository.ownerFeedbackItems
@@ -490,7 +498,10 @@ class StarPulseViewModel(
         trimEndMs: Long = 0L,
         privacy: PostPrivacy = PostPrivacy.PUBLIC,
         mediaUris: List<String> = emptyList(),
-        invitedCollaboratorIds: List<String> = emptyList()
+        invitedCollaboratorIds: List<String> = emptyList(),
+        mediaTags: List<MediaTag> = emptyList(),
+        resharedFromPostId: String? = null,
+        reshareAttribution: ReshareAttribution? = null
     ): Post {
         val audio = _selectedAudioForPost.value
         val activeImported = videoRepository.importedVideo.value
@@ -518,7 +529,10 @@ class StarPulseViewModel(
             trimEndMs = finalTrimEnd,
             privacy = privacy,
             mediaUris = mediaUris,
-            invitedCollaboratorIds = invitedCollaboratorIds
+            invitedCollaboratorIds = invitedCollaboratorIds,
+            mediaTags = mediaTags,
+            resharedFromPostId = resharedFromPostId,
+            reshareAttribution = reshareAttribution
         )
         _selectedAudioForPost.value = null
         _pendingCreatePrefill.value = null
@@ -537,7 +551,8 @@ class StarPulseViewModel(
         mediaUri: String? = null,
         privacy: PostPrivacy = PostPrivacy.PUBLIC,
         mediaUris: List<String> = emptyList(),
-        collaboratorUserIds: List<String> = emptyList()
+        collaboratorUserIds: List<String> = emptyList(),
+        mediaTags: List<MediaTag> = emptyList()
     ) {
         val audio = _selectedAudioForPost.value
         val activeImported = videoRepository.importedVideo.value
@@ -554,6 +569,7 @@ class StarPulseViewModel(
             audioTrack = audio,
             privacy = privacy,
             collaboratorUserIds = collaboratorUserIds,
+            mediaTags = mediaTags,
             savedAtText = "Saved Just Now"
         )
         repository.saveDraft(draft)
@@ -597,9 +613,10 @@ class StarPulseViewModel(
         newHashtags: List<String> = emptyList(),
         newMentions: List<String> = emptyList(),
         newPrivacy: PostPrivacy = PostPrivacy.PUBLIC,
-        newMediaUris: List<String>? = null
+        newMediaUris: List<String>? = null,
+        newMediaTags: List<MediaTag>? = null
     ): Result<Post> {
-        val res = repository.editPost(postId, newCaption, newHashtags, newMentions, newPrivacy, newMediaUris)
+        val res = repository.editPost(postId, newCaption, newHashtags, newMentions, newPrivacy, newMediaUris, newMediaTags)
         if (res.isSuccess) {
             _editingPostTarget.value = res.getOrNull()
         }
@@ -626,6 +643,86 @@ class StarPulseViewModel(
         repository.getCollaborationsForContent(contentId)
 
     fun clearCollaborationError() = repository.clearCollaborationError()
+
+    // --- Instant People Tagging & Reshare Controls ---
+    fun buildMediaTagForUser(
+        user: User,
+        mediaIndex: Int = 0,
+        xFraction: Float? = null,
+        yFraction: Float? = null
+    ): MediaTag = repository.buildMediaTagForUser(user, mediaIndex, xFraction, yFraction)
+
+    fun updatePostTags(contentId: String, newTags: List<MediaTag>): Result<Post> {
+        val res = repository.updatePostTags(contentId, newTags)
+        if (res.isSuccess) {
+            val updated = res.getOrNull()
+            if (_tagPeopleViewerPost.value?.id == contentId) _tagPeopleViewerPost.value = updated
+            if (_editingPostTarget.value?.id == contentId) _editingPostTarget.value = updated
+            if (_activeStoryViewItem.value?.id == contentId) _activeStoryViewItem.value = updated
+        }
+        return res
+    }
+
+    fun removeMyTag(contentId: String, targetUserId: String = currentUser.value.id): Result<Post> {
+        val res = repository.removeMyTag(contentId, targetUserId)
+        if (res.isSuccess) {
+            val updated = res.getOrNull()
+            if (_tagPeopleViewerPost.value?.id == contentId) _tagPeopleViewerPost.value = updated
+            if (_activeStoryViewItem.value?.id == contentId) _activeStoryViewItem.value = updated
+        }
+        return res
+    }
+
+    fun getTaggedPostsForProfile(userId: String): List<Post> = repository.getTaggedPostsForProfile(userId)
+
+    fun canResharePost(source: Post): Result<Unit> = repository.canResharePost(source)
+
+    fun openReshareSheet(post: Post) {
+        repository.clearTagActionError()
+        _reshareTargetPost.value = post
+    }
+
+    fun closeReshareSheet() {
+        repository.clearTagActionError()
+        _reshareTargetPost.value = null
+    }
+
+    fun openTagPeopleViewer(post: Post) {
+        _tagPeopleViewerPost.value = post
+    }
+
+    fun closeTagPeopleViewer() {
+        _tagPeopleViewerPost.value = null
+    }
+
+    fun resharePostToStory(
+        sourcePostId: String,
+        caption: String = "",
+        audience: StoryAudience = StoryAudience.FANS_FRIENDS
+    ): Result<Post> {
+        val res = repository.resharePostToStory(sourcePostId, caption, audience)
+        if (res.isSuccess) {
+            _reshareTargetPost.value = null
+            _tagPeopleViewerPost.value = null
+        }
+        return res
+    }
+
+    fun resharePostToFeed(
+        sourcePostId: String,
+        caption: String = "",
+        privacy: PostPrivacy = PostPrivacy.PUBLIC
+    ): Result<Post> {
+        val res = repository.resharePostToFeed(sourcePostId, caption, privacy)
+        if (res.isSuccess) {
+            _reshareTargetPost.value = null
+            _tagPeopleViewerPost.value = null
+            _currentTab.value = MainTab.HOME
+        }
+        return res
+    }
+
+    fun clearTagActionError() = repository.clearTagActionError()
 
     fun isRegisteredNonGuestUser(): Boolean = repository.isRegisteredNonGuestUser()
 
@@ -1034,7 +1131,10 @@ class StarPulseViewModel(
         originalAudioVolume: Float = 1.0f,
         isOriginalMuted: Boolean = false,
         mediaUris: List<String> = emptyList(),
-        invitedCollaboratorIds: List<String> = emptyList()
+        invitedCollaboratorIds: List<String> = emptyList(),
+        mediaTags: List<MediaTag> = emptyList(),
+        resharedFromPostId: String? = null,
+        reshareAttribution: ReshareAttribution? = null
     ): Post {
         val s = repository.createStory(
             caption = caption,
@@ -1048,7 +1148,10 @@ class StarPulseViewModel(
             originalAudioVolume = originalAudioVolume,
             isOriginalMuted = isOriginalMuted,
             mediaUris = mediaUris,
-            invitedCollaboratorIds = invitedCollaboratorIds
+            invitedCollaboratorIds = invitedCollaboratorIds,
+            mediaTags = mediaTags,
+            resharedFromPostId = resharedFromPostId,
+            reshareAttribution = reshareAttribution
         )
         _isStoryStudioOpen.value = false
         return s

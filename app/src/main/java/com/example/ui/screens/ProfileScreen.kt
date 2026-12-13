@@ -81,9 +81,14 @@ fun ProfileScreen(
     onEditPost: ((Post) -> Unit)? = null,
     onDeletePost: ((String) -> Unit)? = null,
     onCreatorClick: ((String) -> Unit)? = null,
+    taggedPosts: List<Post> = emptyList(),
+    onRemoveMyTag: ((String) -> Unit)? = null,
+    onResharePost: ((Post) -> Unit)? = null,
+    onOpenTaggedPeople: ((Post) -> Unit)? = null,
+    onOpenOriginalPost: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var selectedTab by remember { mutableStateOf("Posts") } // "Posts", "Clips", "Milestones", "Analytics"
+    var selectedTab by remember { mutableStateOf("Posts") } // "Posts", "Clips", "Tagged", "Milestones", "Analytics"
     var isEditingProfile by remember { mutableStateOf(false) }
     var isAccountSwitcherOpen by remember { mutableStateOf(false) }
     var isCreateAccountOpen by remember { mutableStateOf(false) }
@@ -137,10 +142,11 @@ fun ProfileScreen(
     }
 
     // Filter posts according to active tab
-    val filteredPosts = remember(selectedTab, userPosts) {
+    val filteredPosts = remember(selectedTab, userPosts, taggedPosts) {
         when (selectedTab) {
             "Clips" -> userPosts.filter { it.type == PostType.STAR_CLIP || it.type == PostType.REEL || it.type == PostType.VIDEO }
             "Posts" -> userPosts.filter { it.type == PostType.PHOTO || it.type == PostType.STORY || (it.type != PostType.STAR_CLIP && it.type != PostType.REEL) }
+            "Tagged" -> taggedPosts
             else -> userPosts
         }
     }
@@ -1103,22 +1109,29 @@ fun ProfileScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(4.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("Posts", "Clips", "Milestones", "Analytics").forEach { tab ->
+                    listOf("Posts", "Clips", "Tagged", "Milestones", "Analytics").forEach { tab ->
                         val isSelected = selectedTab == tab
+                        val label = if (tab == "Tagged" && taggedPosts.isNotEmpty()) {
+                            "Tagged (${taggedPosts.size})"
+                        } else {
+                            tab
+                        }
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .defaultMinSize(minWidth = 74.dp, minHeight = 40.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
                                 .clickable { selectedTab = tab }
-                                .padding(vertical = 9.dp)
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
                                 .testTag("profile_tab_${tab.lowercase()}"),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = tab,
+                                text = label,
                                 fontSize = 11.5.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1185,19 +1198,28 @@ fun ProfileScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(32.dp),
+                        .padding(32.dp)
+                        .then(if (selectedTab == "Tagged") Modifier.testTag("profile_tagged_empty") else Modifier),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = if (selectedTab == "Clips") Icons.Outlined.Movie else Icons.Outlined.PhotoLibrary,
+                            imageVector = when (selectedTab) {
+                                "Clips" -> Icons.Outlined.Movie
+                                "Tagged" -> Icons.Outlined.LocalOffer
+                                else -> Icons.Outlined.PhotoLibrary
+                            },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             modifier = Modifier.size(34.dp)
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = if (selectedTab == "Clips") "No StarClips or Reels published yet" else "No posts published yet",
+                            text = when (selectedTab) {
+                                "Clips" -> "No StarClips or Reels published yet"
+                                "Tagged" -> "No tagged posts or moments yet"
+                                else -> "No posts published yet"
+                            },
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1205,7 +1227,7 @@ fun ProfileScreen(
                 }
             }
         } else {
-            items(filteredPosts, key = { it.id }) { post ->
+            items(filteredPosts, key = { "${selectedTab}_${it.id}" }) { post ->
                 val matchingAcceptedCollab = remember(collaborations, post.id, user.id) {
                     collaborations.firstOrNull {
                         it.contentId == post.id &&
@@ -1213,13 +1235,14 @@ fun ProfileScreen(
                             it.status == CollaborationStatus.ACCEPTED
                     }
                 }
+                val isTaggedCard = selectedTab == "Tagged"
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("profile_post_card_${post.id}")
+                        .testTag(if (isTaggedCard) "profile_tagged_card_${post.id}" else "profile_post_card_${post.id}")
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         if (post.isSharedCollaboration) {
@@ -1232,6 +1255,27 @@ fun ProfileScreen(
                                     .fillMaxWidth()
                                     .padding(bottom = 8.dp)
                             )
+                        } else if (isTaggedCard) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .clickable { onCreatorClick?.invoke(post.authorId) }
+                            ) {
+                                MiniCreatorAvatar(
+                                    name = post.authorName,
+                                    avatarUri = post.authorAvatarUri,
+                                    size = 28.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Tagged by @${post.authorUsername.removePrefix("@")}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ReachCyanGlow
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1261,8 +1305,35 @@ fun ProfileScreen(
                                 if (post.isSharedCollaboration) {
                                     CollabAttributionBadge(compact = true)
                                 }
+                                if (post.mediaTags.isNotEmpty() && !isTaggedCard) {
+                                    Text(
+                                        text = "${post.mediaTags.size} tagged",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ReachCyanGlow
+                                    )
+                                }
                             }
                             ReachBadge(reach = post.reachCount)
+                        }
+                        post.reshareAttribution?.let { attr ->
+                            Spacer(modifier = Modifier.height(8.dp))
+                            ReshareAttributionCard(
+                                attribution = attr,
+                                onOpenOriginalPost = { origId -> onOpenOriginalPost?.invoke(origId) },
+                                onCreatorClick = { cid -> onCreatorClick?.invoke(cid) }
+                            )
+                        }
+                        if (post.type == PostType.PHOTO && post.effectiveMediaUris.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TaggedMediaFrame(
+                                postId = post.id,
+                                mediaUris = post.effectiveMediaUris,
+                                mediaTags = post.mediaTags,
+                                onCreatorClick = { cid -> onCreatorClick?.invoke(cid) },
+                                onOpenTaggedList = { onOpenTaggedPeople?.invoke(post) },
+                                height = 180.dp
+                            )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
@@ -1310,7 +1381,39 @@ fun ProfileScreen(
                                 )
                             }
                         }
-                        if (isCurrentUser) {
+                        if (isTaggedCard && (onResharePost != null || (isCurrentUser && onRemoveMyTag != null))) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (onResharePost != null) {
+                                    TextButton(
+                                        onClick = { onResharePost(post) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_tagged_reshare_${post.id}")
+                                    ) {
+                                        Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Reshare", fontSize = 12.sp)
+                                    }
+                                }
+                                if (isCurrentUser && onRemoveMyTag != null && post.isUserTagged(user.id)) {
+                                    TextButton(
+                                        onClick = { onRemoveMyTag(post.id) },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_remove_tag_${post.id}")
+                                    ) {
+                                        Icon(Icons.Filled.PersonRemove, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Remove My Tag", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                        if (isCurrentUser && !isTaggedCard) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)

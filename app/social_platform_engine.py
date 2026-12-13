@@ -774,20 +774,24 @@ class SocialPlatformEngine:
         if single_media and str(single_media).strip() and str(single_media).strip() not in media_uris:
             media_uris.insert(0, str(single_media).strip())
 
-        collaborators = base.get("collaborators")
-        if collaborators is None:
-            collaborators = list(body.get("collaborators") or [])
-        pending_invites = base.get("pendingCollaborationInvites")
-        if pending_invites is None:
-            pending_invites = list(body.get("pendingCollaborationInvites") or [])
+        media_tags_raw = body.get("mediaTags")
+        if isinstance(media_tags_raw, list):
+            media_tags = self._normalize_media_tags(
+                author_id=body.get("authorId", base.get("authorId", "")),
+                raw_tags=media_tags_raw,
+            )
+        else:
+            media_tags = list(base.get("mediaTags") or [])
 
-        liked_by = base.get("likedByUserIds")
-        if liked_by is None:
-            liked_by = list(body.get("likedByUserIds") or [])
-
-        comments = base.get("comments")
-        if comments is None:
-            comments = list(body.get("comments") or [])
+        reshared_from_id = body.get("resharedFromPostId", base.get("resharedFromPostId"))
+        if reshared_from_id is not None:
+            reshared_from_id = str(reshared_from_id).strip() or None
+        raw_reshare_attr = body.get("reshareAttribution") if "reshareAttribution" in body else base.get("reshareAttribution")
+        reshare_attr = self._normalize_reshare_attribution(raw_reshare_attr)
+        collaborators = list(base.get("collaborators") or body.get("collaborators") or [])
+        pending_invites = list(base.get("pendingCollaborationInvites") or body.get("pendingCollaborationInvites") or [])
+        liked_by = list(base.get("likedByUserIds") or body.get("likedByUserIds") or [])
+        comments = list(base.get("comments") or body.get("comments") or [])
 
         return {
             "id": post_id,
@@ -801,6 +805,9 @@ class SocialPlatformEngine:
             "mentions": body.get("mentions", base.get("mentions", [])),
             "mediaUri": single_media or (media_uris[0] if media_uris else None),
             "mediaUris": media_uris,
+            "mediaTags": media_tags,
+            "resharedFromPostId": reshared_from_id,
+            "reshareAttribution": reshare_attr,
             "thumbnailUri": body.get("thumbnailUri", base.get("thumbnailUri")),
             "videoDurationSeconds": int(body.get("videoDurationSeconds", base.get("videoDurationSeconds", 0)) or 0),
             "videoCropAspect": body.get("videoCropAspect", base.get("videoCropAspect")),
@@ -821,16 +828,143 @@ class SocialPlatformEngine:
             "timestampMs": int(body.get("timestampMs") or base.get("timestampMs") or self.now_ms()),
         }
 
+    def _normalize_reshare_attribution(self, raw_attr):
+        if not isinstance(raw_attr, dict):
+            return None
+        orig_id = str(raw_attr.get("postId") or "").strip()
+        orig_author_id = str(raw_attr.get("authorId") or "").strip()
+        if not orig_id and not orig_author_id:
+            return None
+        return {
+            "postId": orig_id,
+            "authorId": orig_author_id,
+            "authorName": str(raw_attr.get("authorName") or ""),
+            "authorUsername": str(raw_attr.get("authorUsername") or "").lstrip("@"),
+            "postType": str(raw_attr.get("postType") or "PHOTO").upper(),
+            "captionPreview": str(raw_attr.get("captionPreview") or "")[:140],
+            "mediaPreviewUri": raw_attr.get("mediaPreviewUri") or None,
+        }
+
+    def _normalize_media_tags(self, author_id, raw_tags, users_list=None, blocks_db=None, privacy_db=None):
+        if not isinstance(raw_tags, list):
+            return []
+        users = users_list if users_list is not None else self.get_users_raw()
+        blocks = blocks_db if blocks_db is not None else self._load_json(self.blocks_file, {})
+        priv = privacy_db if privacy_db is not None else self._load_json(self.privacy_file, {})
+        users_by_id = {str(u.get("id") or ""): u for u in users}
+        now_ms = self.now_ms()
+        dedup = {}
+        order = []
+        for item in raw_tags:
+            if not isinstance(item, dict):
+                continue
+            uid = str(item.get("userId") or "").strip()
+            if not uid or uid == author_id:
+                continue
+            target_u = users_by_id.get(uid)
+            if not target_u or uid.lower().startswith("guest_") or bool(target_u.get("isGuest", False)):
+                continue
+            if author_id and self._is_blocked_or_restricted_between(author_id, uid, blocks_db=blocks, privacy_db=priv):
+                continue
+            try:
+                m_idx = max(0, int(item.get("mediaIndex", 0) or 0))
+            except Exception:
+                m_idx = 0
+            x_raw = item.get("xFraction")
+            y_raw = item.get("yFraction")
+            x_val = None
+            y_val = None
+            if x_raw is not None and y_raw is not None:
+                try:
+                    x_f = float(x_raw)
+                    y_f = float(y_raw)
+                    x_val = round(min(0.95, max(0.05, x_f)), 4)
+                    y_val = round(min(0.95, max(0.05, y_f)), 4)
+                except Exception:
+                    x_val, y_val = None, None
+            key = uid
+            tag_rec = {
+                "userId": uid,
+                "username": str(target_u.get("username") or item.get("username") or "").lstrip("@"),
+                "name": str(target_u.get("name") or item.get("name") or ""),
+                "avatarUri": target_u.get("avatarUrl") or item.get("avatarUri") or None,
+                "isVerified": bool(target_u.get("isVerified", False)),
+                "hasVipStar": bool(target_u.get("isVip", False)),
+                "mediaIndex": m_idx,
+                "xFraction": x_val,
+                "yFraction": y_val,
+                "taggedByUserId": str(item.get("taggedByUserId") or author_id or ""),
+                "createdAtMs": int(item.get("createdAtMs") or now_ms),
+            }
+            if key not in dedup:
+                order.append(key)
+                dedup[key] = tag_rec
+        return [dedup[k] for k in order]
+
+    def _push_tag_notifications(self, post_obj, tagger_id, new_tags, users_list=None, blocks_db=None, privacy_db=None):
+        if not new_tags:
+            return []
+        users = users_list if users_list is not None else self.get_users_raw()
+        blocks = blocks_db if blocks_db is not None else self._load_json(self.blocks_file, {})
+        priv = privacy_db if privacy_db is not None else self._load_json(self.privacy_file, {})
+        tagger = next((u for u in users if u.get("id") == tagger_id), None)
+        tagger_name = (tagger or {}).get("name") or post_obj.get("authorName") or "Creator"
+        tagger_username = str((tagger or {}).get("username") or post_obj.get("authorUsername") or "").lstrip("@")
+        post_id = post_obj.get("id", "")
+        ctype = str(post_obj.get("type") or "PHOTO").upper()
+        if ctype == "STORY":
+            notif_type = "TAG_STORY"
+            format_label = "a story"
+        elif ctype in ("REEL", "STAR_CLIP"):
+            notif_type = "TAG_REEL"
+            format_label = "a reel"
+        else:
+            notif_type = "TAG_POST"
+            format_label = "a post"
+
+        notifs = []
+        notified_users = set()
+        for tag in new_tags:
+            uid = str(tag.get("userId") or "")
+            if not uid or uid == tagger_id or uid in notified_users:
+                continue
+            if self._is_blocked_or_restricted_between(tagger_id, uid, blocks_db=blocks, privacy_db=priv):
+                continue
+            notified_users.add(uid)
+            notif = self.push_notification(
+                recipient_user_id=uid,
+                title=f"Tagged in {format_label}",
+                description=f"{tagger_name} tagged you in {format_label}. Tap to view or reshare.",
+                notif_type=notif_type,
+                target_id=post_id,
+                extra={
+                    "postId": post_id,
+                    "actorId": tagger_id,
+                    "actorName": tagger_name,
+                    "actorUsername": tagger_username,
+                    "contentType": ctype,
+                    "taggedUserId": uid,
+                    "canReshare": True,
+                },
+            )
+            if notif:
+                notifs.append(notif)
+        return notifs
+
     def create_or_update_post(self, body):
         with self._lock:
             post_id = str(body.get("id") or f"post_{self.now_ms()}").strip()
             posts = self._load_json(self.posts_file, [])
             existing = next((p for p in posts if p.get("id") == post_id), None)
+            old_tagged_ids = {t.get("userId") for t in ((existing or {}).get("mediaTags") or []) if isinstance(t, dict)}
             post_obj = self._normalize_post_record(body, existing=existing)
             posts = [p for p in posts if p.get("id") != post_id]
             posts.insert(0, post_obj)
             self._save_json(self.posts_file, posts)
-            return {"status": "ok", "post": post_obj}
+
+            new_tags = [t for t in (post_obj.get("mediaTags") or []) if t.get("userId") not in old_tagged_ids]
+            notifs = self._push_tag_notifications(post_obj, post_obj.get("authorId", ""), new_tags)
+            return {"status": "ok", "post": post_obj, "notifications": notifs}
 
     def edit_post(self, caller_id, body):
         with self._lock:
@@ -856,9 +990,16 @@ class SocialPlatformEngine:
                 clean_uris = [str(u).strip() for u in body.get("mediaUris") if str(u or "").strip()]
                 post_obj["mediaUris"] = clean_uris
                 post_obj["mediaUri"] = clean_uris[0] if clean_uris else post_obj.get("mediaUri")
+            notifs = []
+            if "mediaTags" in body and isinstance(body.get("mediaTags"), list):
+                old_ids = {t.get("userId") for t in (post_obj.get("mediaTags") or []) if isinstance(t, dict)}
+                normalized_tags = self._normalize_media_tags(caller_id, body.get("mediaTags"))
+                post_obj["mediaTags"] = normalized_tags
+                added_tags = [t for t in normalized_tags if t.get("userId") not in old_ids]
+                notifs = self._push_tag_notifications(post_obj, caller_id, added_tags)
             post_obj["editedAtMs"] = self.now_ms()
             self._save_json(self.posts_file, posts)
-            return {"status": "ok", "post": post_obj}
+            return {"status": "ok", "post": post_obj, "notifications": notifs}
 
     def delete_post(self, caller_id, post_id):
         with self._lock:
@@ -1398,6 +1539,210 @@ class SocialPlatformEngine:
         if not self.can_viewer_see_post(viewer_id, post_obj):
             raise PlatformEngineError("You do not have permission to view this private post.", status=403, code="FORBIDDEN")
         return {"status": "ok", "post": post_obj}
+
+    # ----------------- INSTANT PEOPLE TAGGING & RESHARE SYSTEM -----------------
+
+    def update_post_tags(self, caller_id, body):
+        with self._lock:
+            users = self.get_users_raw()
+            self._require_registered_non_guest(caller_id, users=users, err_msg="Sign in with a registered creator account to manage tags.")
+            content_id = str(body.get("postId") or body.get("contentId") or "").strip()
+            if not content_id:
+                raise PlatformEngineError("postId is required.", status=400, code="MISSING_POST_ID")
+            target, container, target_file = self._find_content_and_save_target(content_id)
+            if not target:
+                raise PlatformEngineError("Content not found.", status=404, code="NOT_FOUND")
+            if target.get("authorId") != caller_id:
+                raise PlatformEngineError("Only the original creator can edit tags on this content.", status=403, code="FORBIDDEN")
+
+            blocks = self._load_json(self.blocks_file, {})
+            priv = self._load_json(self.privacy_file, {})
+            old_ids = {t.get("userId") for t in (target.get("mediaTags") or []) if isinstance(t, dict)}
+            raw_tags = body.get("mediaTags")
+            if not isinstance(raw_tags, list):
+                raise PlatformEngineError("mediaTags array is required.", status=400, code="INVALID_TAGS")
+
+            normalized = self._normalize_media_tags(caller_id, raw_tags, users_list=users, blocks_db=blocks, privacy_db=priv)
+            target["mediaTags"] = normalized
+            target["editedAtMs"] = self.now_ms()
+            self._save_json(target_file, container)
+
+            newly_added = [t for t in normalized if t.get("userId") not in old_ids]
+            notifs = self._push_tag_notifications(target, caller_id, newly_added, users_list=users, blocks_db=blocks, privacy_db=priv)
+            return {"status": "ok", "post": target, "notifications": notifs}
+
+    def remove_self_tag(self, caller_id, body):
+        with self._lock:
+            users = self.get_users_raw()
+            self._require_registered_non_guest(caller_id, users=users, err_msg="Registered account required to update tags.")
+            content_id = str(body.get("postId") or body.get("contentId") or "").strip()
+            if not content_id:
+                raise PlatformEngineError("postId is required.", status=400, code="MISSING_POST_ID")
+            target_user_id = str(body.get("targetUserId") or caller_id).strip()
+            target, container, target_file = self._find_content_and_save_target(content_id)
+            if not target:
+                raise PlatformEngineError("Content not found.", status=404, code="NOT_FOUND")
+            if caller_id != target_user_id and caller_id != target.get("authorId"):
+                raise PlatformEngineError("You can only remove your own tag or tags on your own posts.", status=403, code="FORBIDDEN")
+
+            before = list(target.get("mediaTags") or [])
+            after = [t for t in before if not (isinstance(t, dict) and t.get("userId") == target_user_id)]
+            target["mediaTags"] = after
+            self._save_json(target_file, container)
+            return {"status": "ok", "post": target, "removedUserId": target_user_id}
+
+    def list_tagged_posts_for_viewer(self, target_user_id, viewer_id):
+        if not target_user_id:
+            return {"status": "ok", "posts": []}
+        posts = self._load_json(self.posts_file, [])
+        users = self.get_users_raw()
+        blocks_db = self._load_json(self.blocks_file, {})
+        privacy_db = self._load_json(self.privacy_file, {})
+        if viewer_id and self._is_blocked_or_restricted_between(target_user_id, viewer_id, blocks_db=blocks_db, privacy_db=privacy_db):
+            return {"status": "ok", "posts": []}
+        tagged = [
+            p for p in posts
+            if any(isinstance(t, dict) and t.get("userId") == target_user_id for t in (p.get("mediaTags") or []))
+            and self.can_viewer_see_post(viewer_id, p, users_list=users, blocks_db=blocks_db, privacy_db=privacy_db)
+        ]
+        return {"status": "ok", "posts": tagged}
+
+    def reshare_content(self, caller_id, body):
+        with self._lock:
+            users = self.get_users_raw()
+            actor = self._require_registered_non_guest(caller_id, users=users, err_msg="Sign in with a registered creator account to reshare.")
+            source_id = str(body.get("sourcePostId") or body.get("postId") or "").strip()
+            target_type = str(body.get("targetType") or "FEED").strip().upper()
+            if target_type not in ("STORY", "FEED"):
+                raise PlatformEngineError("targetType must be STORY or FEED.", status=400, code="INVALID_TARGET_TYPE")
+            if not source_id:
+                raise PlatformEngineError("sourcePostId is required.", status=400, code="MISSING_SOURCE_ID")
+
+            source, source_container, source_file = self._find_content_and_save_target(source_id)
+            if not source:
+                raise PlatformEngineError("Original content to reshare was not found.", status=404, code="NOT_FOUND")
+
+            blocks_db = self._load_json(self.blocks_file, {})
+            privacy_db = self._load_json(self.privacy_file, {})
+            if not self.can_viewer_see_post(caller_id, source, users_list=users, blocks_db=blocks_db, privacy_db=privacy_db):
+                raise PlatformEngineError("You do not have permission to view or reshare this content.", status=403, code="FORBIDDEN")
+
+            source_privacy = self.normalize_post_privacy(source.get("privacy"))
+            source_is_private_story = (str(source.get("type") or "").upper() == "STORY" and source.get("storyAudience") == "PRIVATE")
+            if source.get("authorId") != caller_id and (source_privacy in ("PRIVATE", "CLOSE_FRIENDS") or source_is_private_story):
+                raise PlatformEngineError("Private or Close Friends content cannot be reshared publicly.", status=403, code="PRIVACY_RESTRICTED")
+
+            now_ms = self.now_ms()
+            src_media_uris = list(source.get("mediaUris") or [])
+            src_primary_media = source.get("mediaUri") or (src_media_uris[0] if src_media_uris else None)
+            reshare_attr = {
+                "postId": source_id,
+                "authorId": str(source.get("authorId") or ""),
+                "authorName": str(source.get("authorName") or ""),
+                "authorUsername": str(source.get("authorUsername") or "").lstrip("@"),
+                "postType": str(source.get("type") or "PHOTO").upper(),
+                "captionPreview": str(source.get("caption") or "")[:140],
+                "mediaPreviewUri": source.get("thumbnailUri") or src_primary_media,
+            }
+
+            source["sharesCount"] = int(source.get("sharesCount", 0) or 0) + 1
+            if target_type == "FEED":
+                source["repostsCount"] = int(source.get("repostsCount", 0) or 0) + 1
+            self._save_json(source_file, source_container)
+
+            actor_username = str(actor.get("username") or "").lstrip("@")
+            actor_name = str(actor.get("name") or actor_username)
+            caption_override = str(body.get("caption") or "").strip()
+            default_caption = f"Reshared from @{reshare_attr['authorUsername']}: {reshare_attr['captionPreview']}".strip()
+
+            if target_type == "STORY":
+                stories = self._load_json(self.stories_file, [])
+                story_id = str(body.get("id") or f"story_reshare_{now_ms}_{secrets.token_hex(3)}")
+                val_aud = story_aud = str(body.get("storyAudience") or "FANS_FRIENDS").strip().upper()
+                if story_aud not in ("FANS_FRIENDS", "PUBLIC", "CLOSE_FRIENDS", "PRIVATE"):
+                    story_aud = "FANS_FRIENDS"
+                new_item = {
+                    "id": story_id,
+                    "authorId": caller_id,
+                    "authorName": actor_name,
+                    "authorUsername": actor_username,
+                    "authorAvatarUri": actor.get("avatarUrl"),
+                    "authorHasVipStar": bool(actor.get("isVip", False)),
+                    "type": "STORY",
+                    "caption": caption_override or default_caption,
+                    "mediaUri": src_primary_media,
+                    "mediaUris": src_media_uris,
+                    "thumbnailUri": source.get("thumbnailUri"),
+                    "audioTrack": source.get("audioTrack"),
+                    "videoDurationSeconds": int(source.get("videoDurationSeconds") or 15),
+                    "reachCount": 1,
+                    "viewsCount": 0,
+                    "likesCount": 0,
+                    "commentsCount": 0,
+                    "sharesCount": 0,
+                    "savesCount": 0,
+                    "collaborators": [],
+                    "pendingCollaborationInvites": [],
+                    "mediaTags": [],
+                    "resharedFromPostId": source_id,
+                    "reshareAttribution": reshare_attr,
+                    "storyAudience": story_aud,
+                    "storyTextOverlays": [],
+                    "storyMusicVolume": 1.0,
+                    "storyOriginalAudioVolume": 1.0,
+                    "isStoryOriginalMuted": False,
+                    "storyViewers": [],
+                    "timestampMs": now_ms,
+                    "timestampText": "Just now",
+                    "storyExpiresAtMs": now_ms + 24 * 3600 * 1000,
+                }
+                stories.insert(0, new_item)
+                self._save_json(self.stories_file, stories)
+            else:
+                posts = self._load_json(self.posts_file, [])
+                feed_id = str(body.get("id") or f"post_reshare_{now_ms}_{secrets.token_hex(3)}")
+                feed_privacy = self.normalize_post_privacy(body.get("privacy", "PUBLIC"))
+                new_item = self._normalize_post_record({
+                    "id": feed_id,
+                    "authorId": caller_id,
+                    "authorName": actor_name,
+                    "authorUsername": actor_username,
+                    "authorAvatarUri": actor.get("avatarUrl"),
+                    "type": source.get("type") if source.get("type") in ("PHOTO", "VIDEO", "REEL", "STAR_CLIP") else "PHOTO",
+                    "caption": caption_override or default_caption,
+                    "mediaUri": src_primary_media,
+                    "mediaUris": src_media_uris,
+                    "thumbnailUri": source.get("thumbnailUri"),
+                    "videoDurationSeconds": int(source.get("videoDurationSeconds") or 0),
+                    "audioTrack": source.get("audioTrack"),
+                    "privacy": feed_privacy,
+                    "resharedFromPostId": source_id,
+                    "reshareAttribution": reshare_attr,
+                    "timestampMs": now_ms,
+                })
+                posts.insert(0, new_item)
+                self._save_json(self.posts_file, posts)
+
+            notif = None
+            orig_author_id = str(source.get("authorId") or "")
+            if orig_author_id and orig_author_id != caller_id and not self._is_blocked_or_restricted_between(orig_author_id, caller_id, blocks_db=blocks_db, privacy_db=privacy_db):
+                dest_label = "their Story" if target_type == "STORY" else "their Feed"
+                notif = self.push_notification(
+                    recipient_user_id=orig_author_id,
+                    title="Tagged Content Reshared",
+                    description=f"{actor_name} reshared your post to {dest_label}.",
+                    notif_type="TAG_RESHARE",
+                    target_id=new_item["id"],
+                    extra={
+                        "postId": new_item["id"],
+                        "sourcePostId": source_id,
+                        "actorId": caller_id,
+                        "actorName": actor_name,
+                        "actorUsername": actor_username,
+                        "targetType": target_type,
+                    },
+                )
+            return {"status": "ok", "post": new_item, "sourcePost": source, "notification": notif}
 
     # ----------------- GROUP CHATS & SHARED POSTS -----------------
 

@@ -81,6 +81,10 @@ fun HomeScreen(
     isLoading: Boolean = false,
     onEditPost: ((Post) -> Unit)? = null,
     onDeletePost: ((String) -> Unit)? = null,
+    onOpenTaggedPeople: ((Post) -> Unit)? = null,
+    onResharePost: ((Post) -> Unit)? = null,
+    onRemoveMyTag: ((String) -> Unit)? = null,
+    onOpenOriginalPost: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
@@ -165,7 +169,11 @@ fun HomeScreen(
                     onReport = { onReportPost(post.id) },
                     onToggleFan = { onToggleFan(post.authorId) },
                     onEditPost = onEditPost?.let { cb -> { cb(post) } },
-                    onDeletePost = onDeletePost?.let { cb -> { cb(post.id) } }
+                    onDeletePost = onDeletePost?.let { cb -> { cb(post.id) } },
+                    onOpenTaggedPeople = onOpenTaggedPeople?.let { cb -> { cb(post) } },
+                    onReshareClick = onResharePost?.let { cb -> { cb(post) } },
+                    onRemoveMyTag = onRemoveMyTag?.let { cb -> { cb(post.id) } },
+                    onOpenOriginalPost = onOpenOriginalPost
                 )
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -712,7 +720,11 @@ fun PostCard(
     onReport: () -> Unit,
     onToggleFan: () -> Unit,
     onEditPost: (() -> Unit)? = null,
-    onDeletePost: (() -> Unit)? = null
+    onDeletePost: (() -> Unit)? = null,
+    onOpenTaggedPeople: (() -> Unit)? = null,
+    onReshareClick: (() -> Unit)? = null,
+    onRemoveMyTag: (() -> Unit)? = null,
+    onOpenOriginalPost: ((String) -> Unit)? = null
 ) {
     val likeScale by animateFloatAsState(
         targetValue = if (post.isLiked) 1.25f else 1.0f,
@@ -912,10 +924,16 @@ fun PostCard(
                         )
                     }
 
+                    val isAuthor = currentUserId == post.authorId
+                    val isTaggedViewer = post.isUserTagged(currentUserId)
+                    val hasRichMenu = (isAuthor && (onEditPost != null || onDeletePost != null)) ||
+                        (isTaggedViewer && onRemoveMyTag != null) ||
+                        onReshareClick != null ||
+                        (post.mediaTags.isNotEmpty() && onOpenTaggedPeople != null)
                     Box {
                         IconButton(
                             onClick = {
-                                if (currentUserId == post.authorId && (onEditPost != null || onDeletePost != null)) {
+                                if (hasRichMenu) {
                                     showPostOptionsMenu = true
                                 } else {
                                     onReport()
@@ -933,7 +951,7 @@ fun PostCard(
                             expanded = showPostOptionsMenu,
                             onDismissRequest = { showPostOptionsMenu = false }
                         ) {
-                            if (onEditPost != null) {
+                            if (isAuthor && onEditPost != null) {
                                 DropdownMenuItem(
                                     text = { Text("Edit & Collaborators") },
                                     leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
@@ -944,7 +962,42 @@ fun PostCard(
                                     modifier = Modifier.testTag("post_menu_edit_${post.id}")
                                 )
                             }
-                            if (onDeletePost != null) {
+                            if (onReshareClick != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Reshare to Story or Feed") },
+                                    leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null) },
+                                    onClick = {
+                                        showPostOptionsMenu = false
+                                        onReshareClick()
+                                    },
+                                    modifier = Modifier.testTag("post_menu_reshare_${post.id}")
+                                )
+                            }
+                            if (post.mediaTags.isNotEmpty() && onOpenTaggedPeople != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Tagged People (${post.mediaTags.size})") },
+                                    leadingIcon = { Icon(Icons.Filled.LocalOffer, contentDescription = null) },
+                                    onClick = {
+                                        showPostOptionsMenu = false
+                                        onOpenTaggedPeople()
+                                    },
+                                    modifier = Modifier.testTag("post_menu_tagged_people_${post.id}")
+                                )
+                            }
+                            if (isTaggedViewer && onRemoveMyTag != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Remove My Tag", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.PersonRemove, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                    },
+                                    onClick = {
+                                        showPostOptionsMenu = false
+                                        onRemoveMyTag()
+                                    },
+                                    modifier = Modifier.testTag("post_menu_remove_tag_${post.id}")
+                                )
+                            }
+                            if (isAuthor && onDeletePost != null) {
                                 DropdownMenuItem(
                                     text = { Text("Delete Post", color = MaterialTheme.colorScheme.error) },
                                     leadingIcon = {
@@ -972,6 +1025,15 @@ fun PostCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            post.reshareAttribution?.let { attr ->
+                ReshareAttributionCard(
+                    attribution = attr,
+                    onOpenOriginalPost = { origId -> onOpenOriginalPost?.invoke(origId) },
+                    onCreatorClick = onCollaboratorClick
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
             // Media Display
             if (!post.mediaUri.isNullOrBlank() &&
                 (post.type == PostType.VIDEO || post.type == PostType.REEL || post.type == PostType.STAR_CLIP || post.type == PostType.STORY)
@@ -981,41 +1043,41 @@ fun PostCard(
                 } catch (_: Exception) {
                     VideoCropAspect.ORIGINAL
                 }
-                ExoVideoPreviewPlayer(
-                    mediaUri = post.mediaUri,
-                    trimStartMs = post.trimStartMs,
-                    trimEndMs = post.trimEndMs,
-                    cropAspect = cropAspect,
-                    isMuted = false,
-                    autoPlay = false,
-                    thumbnailUri = post.thumbnailUri,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 200.dp, max = 320.dp)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-            } else if (post.type == PostType.PHOTO && post.effectiveMediaUris.size > 1) {
-                CarouselMediaPager(
-                    mediaUris = post.effectiveMediaUris,
-                    height = 260.dp,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-            } else if (!post.mediaUri.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(236.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                ) {
-                    AsyncImage(
-                        model = post.mediaUri,
-                        contentDescription = "Post Photo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    ExoVideoPreviewPlayer(
+                        mediaUri = post.mediaUri,
+                        trimStartMs = post.trimStartMs,
+                        trimEndMs = post.trimEndMs,
+                        cropAspect = cropAspect,
+                        isMuted = false,
+                        autoPlay = false,
+                        thumbnailUri = post.thumbnailUri,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 200.dp, max = 320.dp)
                     )
+                    if (post.mediaTags.isNotEmpty() && onOpenTaggedPeople != null) {
+                        TaggedPeopleIndicatorPill(
+                            tagCount = post.mediaTags.size,
+                            pinsVisible = false,
+                            onClick = onOpenTaggedPeople,
+                            testTagValue = "tagged_indicator_pill_${post.id}",
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(8.dp)
+                        )
+                    }
                 }
+                Spacer(modifier = Modifier.height(10.dp))
+            } else if (post.type == PostType.PHOTO && post.effectiveMediaUris.isNotEmpty()) {
+                TaggedMediaFrame(
+                    postId = post.id,
+                    mediaUris = post.effectiveMediaUris,
+                    mediaTags = post.mediaTags,
+                    onCreatorClick = onCollaboratorClick,
+                    onOpenTaggedList = { onOpenTaggedPeople?.invoke() },
+                    height = if (post.effectiveMediaUris.size > 1) 260.dp else 236.dp
+                )
                 Spacer(modifier = Modifier.height(10.dp))
             } else if (post.mediaRes != null) {
                 Box(
@@ -1031,6 +1093,17 @@ fun PostCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (post.mediaTags.isNotEmpty() && onOpenTaggedPeople != null) {
+                        TaggedPeopleIndicatorPill(
+                            tagCount = post.mediaTags.size,
+                            pinsVisible = false,
+                            onClick = onOpenTaggedPeople,
+                            testTagValue = "tagged_indicator_pill_${post.id}",
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(8.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
             } else if (post.type == PostType.STAR_CLIP || post.type == PostType.REEL || post.type == PostType.STORY) {
@@ -1139,6 +1212,49 @@ fun PostCard(
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            if ((post.mediaTags.isNotEmpty() && onOpenTaggedPeople != null) || onReshareClick != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (post.mediaTags.isNotEmpty() && onOpenTaggedPeople != null) {
+                        AssistChip(
+                            onClick = onOpenTaggedPeople,
+                            leadingIcon = {
+                                Icon(Icons.Filled.LocalOffer, contentDescription = null, modifier = Modifier.size(14.dp))
+                            },
+                            label = {
+                                Text(
+                                    text = if (post.mediaTags.size == 1) {
+                                        "@${post.mediaTags.first().username.removePrefix("@")}"
+                                    } else {
+                                        "${post.mediaTags.size} tagged"
+                                    },
+                                    fontSize = 11.5.sp
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("post_tagged_chip_${post.id}")
+                        )
+                    }
+                    if (onReshareClick != null) {
+                        AssistChip(
+                            onClick = onReshareClick,
+                            leadingIcon = {
+                                Icon(Icons.Filled.AutoStories, contentDescription = null, modifier = Modifier.size(14.dp))
+                            },
+                            label = { Text("Reshare", fontSize = 11.5.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("reshare_post_${post.id}")
                         )
                     }
                 }

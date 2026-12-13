@@ -56,6 +56,7 @@ import com.example.media.VideoUploadState
 import com.example.model.AudioTrack
 import com.example.model.GroupChat
 import com.example.model.ImportedVideoMedia
+import com.example.model.MediaTag
 import com.example.model.Post
 import com.example.model.PostType
 import com.example.model.User
@@ -95,6 +96,24 @@ fun ReelsScreen(
         }
     },
     onUploadReelWithCollabs: ((caption: String, videoUri: String?, audio: AudioTrack?, collaboratorIds: List<String>) -> Unit)? = null,
+    tagCandidatesProvider: (String) -> List<User> = collaboratorCandidatesProvider,
+    buildMediaTagForUser: (User, Int, Float?, Float?) -> MediaTag = { u, idx, fx, fy ->
+        MediaTag(
+            userId = u.id,
+            username = u.displayUsername,
+            name = u.name,
+            avatarUri = u.avatarUri,
+            isVerified = u.isVerified,
+            hasVipStar = u.vipStarActive,
+            mediaIndex = idx,
+            xFraction = fx,
+            yFraction = fy
+        )
+    },
+    onUploadReelWithTags: ((caption: String, videoUri: String?, audio: AudioTrack?, collaboratorIds: List<String>, mediaTags: List<MediaTag>) -> Unit)? = null,
+    onOpenTaggedPeople: ((Post) -> Unit)? = null,
+    onReshareReel: ((Post) -> Unit)? = null,
+    onOpenOriginalPost: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -113,6 +132,8 @@ fun ReelsScreen(
     var uploadCaption by remember { mutableStateOf("") }
     var selectedReelCollaborators by remember { mutableStateOf<List<User>>(emptyList()) }
     var showReelCollabPicker by remember { mutableStateOf(false) }
+    var selectedReelTags by remember { mutableStateOf<List<MediaTag>>(emptyList()) }
+    var showReelTagPicker by remember { mutableStateOf(false) }
 
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -233,6 +254,41 @@ fun ReelsScreen(
                         }
                     }
 
+                    OutlinedButton(
+                        onClick = { showReelTagPicker = true },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("reel_tag_people_button")
+                    ) {
+                        Icon(Icons.Filled.LocalOffer, contentDescription = null, modifier = Modifier.size(16.dp), tint = ReachCyanGlow)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (selectedReelTags.isEmpty()) {
+                                "Tag People"
+                            } else {
+                                "Tagged People (${selectedReelTags.size})"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (selectedReelTags.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            selectedReelTags.forEach { tag ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = {
+                                        selectedReelTags = selectedReelTags.filterNot { it.userId == tag.userId }
+                                    },
+                                    label = { Text("@${tag.username.removePrefix("@")}", fontSize = 11.sp) },
+                                    trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Remove tag", modifier = Modifier.size(14.dp)) }
+                                )
+                            }
+                        }
+                    }
+
                     if (selectedAudio != null) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -273,7 +329,10 @@ fun ReelsScreen(
                         val finalCaption = uploadCaption.ifBlank { "New Reel by @${currentUser.username} 🚀 #AkashSocial #Reels" }
                         val finalUri = importedVideo?.remoteMediaUrl ?: importedVideo?.localUri ?: pickedVideoUri?.toString()
                         val collabIds = selectedReelCollaborators.map { it.id }
-                        if (onUploadReelWithCollabs != null) {
+                        val finalMediaTags = selectedReelTags
+                        if (onUploadReelWithTags != null) {
+                            onUploadReelWithTags(finalCaption, finalUri, selectedAudio, collabIds, finalMediaTags)
+                        } else if (onUploadReelWithCollabs != null) {
                             onUploadReelWithCollabs(finalCaption, finalUri, selectedAudio, collabIds)
                         } else {
                             onUploadReel(finalCaption, finalUri, selectedAudio)
@@ -282,6 +341,7 @@ fun ReelsScreen(
                         pickedVideoUri = null
                         uploadCaption = ""
                         selectedReelCollaborators = emptyList()
+                        selectedReelTags = emptyList()
                     },
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = ReachCyan)
@@ -294,6 +354,7 @@ fun ReelsScreen(
                     isUploadDialogOpen = false
                     pickedVideoUri = null
                     selectedReelCollaborators = emptyList()
+                    selectedReelTags = emptyList()
                     videoRepository?.clearImportedVideo()
                 }) {
                     Text("Cancel")
@@ -317,6 +378,28 @@ fun ReelsScreen(
                 }
             },
             onDismiss = { showReelCollabPicker = false }
+        )
+    }
+
+    if (showReelTagPicker) {
+        TagPeopleSheet(
+            title = "Tag People in Reel",
+            isRegisteredUser = isRegisteredUser,
+            candidatesProvider = tagCandidatesProvider,
+            currentTags = selectedReelTags,
+            hasPhotoMedia = false,
+            onToggleTag = { creator, idx, fx, fy ->
+                val exists = selectedReelTags.any { it.userId == creator.id }
+                selectedReelTags = if (exists) {
+                    selectedReelTags.filterNot { it.userId == creator.id }
+                } else {
+                    selectedReelTags + buildMediaTagForUser(creator, idx, fx, fy)
+                }
+            },
+            onRemoveTagUser = { uid ->
+                selectedReelTags = selectedReelTags.filterNot { it.userId == uid }
+            },
+            onDismiss = { showReelTagPicker = false }
         )
     }
 
@@ -394,7 +477,10 @@ fun ReelsScreen(
                     onCreatorClick = { onCreatorClick(reel.authorId) },
                     onOpenCollaboratorProfile = onCreatorClick,
                     onMentionClick = onMentionClick,
-                    onReport = { onReportReel?.invoke(reel.id) }
+                    onReport = { onReportReel?.invoke(reel.id) },
+                    onOpenTaggedPeople = onOpenTaggedPeople?.let { cb -> { cb(reel) } },
+                    onReshareClick = onReshareReel?.let { cb -> { cb(reel) } },
+                    onOpenOriginalPost = onOpenOriginalPost
                 )
             }
         }
@@ -524,7 +610,10 @@ fun ReelPageItem(
     onCreatorClick: () -> Unit,
     onOpenCollaboratorProfile: (String) -> Unit = { onCreatorClick() },
     onMentionClick: (String) -> Unit = {},
-    onReport: (() -> Unit)? = null
+    onReport: (() -> Unit)? = null,
+    onOpenTaggedPeople: (() -> Unit)? = null,
+    onReshareClick: (() -> Unit)? = null,
+    onOpenOriginalPost: ((String) -> Unit)? = null
 ) {
     val likeScale by animateFloatAsState(
         targetValue = if (reel.isLiked) 1.25f else 1.0f,
@@ -881,6 +970,30 @@ fun ReelPageItem(
                 )
             }
 
+            // Reshare Button
+            if (onReshareClick != null) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(
+                        onClick = onReshareClick,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("reel_reshare_button_${reel.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Repeat,
+                            contentDescription = "Reshare",
+                            tint = ReachCyanGlow,
+                            modifier = Modifier.size(25.dp)
+                        )
+                    }
+                    Text(
+                        text = "Reshare",
+                        color = Color.White,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
             // Save / Bookmark
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 IconButton(
@@ -951,6 +1064,24 @@ fun ReelPageItem(
                 .padding(start = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            reel.reshareAttribution?.let { attr ->
+                ReshareAttributionCard(
+                    attribution = attr,
+                    onOpenOriginalPost = { origId -> onOpenOriginalPost?.invoke(origId) },
+                    onCreatorClick = onOpenCollaboratorProfile,
+                    darkSurface = true
+                )
+            }
+
+            if (reel.mediaTags.isNotEmpty() && onOpenTaggedPeople != null) {
+                TaggedPeopleIndicatorPill(
+                    tagCount = reel.mediaTags.size,
+                    pinsVisible = false,
+                    onClick = onOpenTaggedPeople,
+                    testTagValue = "reel_tagged_pill_${reel.id}"
+                )
+            }
+
             // Creator Name & 50/50 Collaboration Attribution
             if (reel.isSharedCollaboration) {
                 CollaboratorHeaderRow(

@@ -51,12 +51,15 @@ fun NotificationsScreen(
     onAcceptCollaboration: (String) -> Unit = {},
     onDeclineCollaboration: (String) -> Unit = {},
     onOpenCollaborationsHub: (() -> Unit)? = null,
+    onReshareFromNotif: ((String) -> Unit)? = null,
+    onRemoveTagFromNotif: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val categories = listOf(
         "All",
         "Unread",
         "Collaborations",
+        "Tags",
         "Fans & Social",
         "Reactions & Comments",
         "Rewards & Tasks",
@@ -82,6 +85,12 @@ fun NotificationsScreen(
                     it.type == NotifType.COLLAB_ACCEPTED ||
                     it.type == NotifType.COLLAB_DECLINED ||
                     it.type == NotifType.COLLAB_LEFT
+            }
+            "Tags" -> sortedNotifications.filter {
+                it.type == NotifType.TAG_POST ||
+                    it.type == NotifType.TAG_REEL ||
+                    it.type == NotifType.TAG_STORY ||
+                    it.type == NotifType.TAG_RESHARE
             }
             "Fans & Social" -> sortedNotifications.filter {
                 it.type == NotifType.FAN_GAINED || it.type == NotifType.FRIEND_CONNECTED
@@ -284,6 +293,22 @@ fun NotificationsScreen(
                             onMarkAsRead(notif.id)
                             onDeclineCollaboration(c.id)
                         } },
+                        onReshareTagged = notif.postId?.let { pid ->
+                            onReshareFromNotif?.let { cb ->
+                                {
+                                    onMarkAsRead(notif.id)
+                                    cb(pid)
+                                }
+                            }
+                        },
+                        onRemoveMyTag = notif.postId?.let { pid ->
+                            onRemoveTagFromNotif?.let { cb ->
+                                {
+                                    onMarkAsRead(notif.id)
+                                    cb(pid)
+                                }
+                            }
+                        },
                         onClick = {
                             onMarkAsRead(notif.id)
                             onNotificationClick(notif)
@@ -325,6 +350,8 @@ private fun NotificationCard(
     matchingCollab: PostCollaboration? = null,
     onAcceptCollab: (() -> Unit)? = null,
     onDeclineCollab: (() -> Unit)? = null,
+    onReshareTagged: (() -> Unit)? = null,
+    onRemoveMyTag: (() -> Unit)? = null,
     onClick: () -> Unit,
     onMarkReadClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -436,6 +463,41 @@ private fun NotificationCard(
                                 .testTag("collab_notif_decline_${matchingCollab.id}")
                         ) {
                             Text("Decline", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                if ((item.type == NotifType.TAG_POST || item.type == NotifType.TAG_REEL || item.type == NotifType.TAG_STORY) &&
+                    item.postId != null &&
+                    (onReshareTagged != null || onRemoveMyTag != null)
+                ) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onReshareTagged != null) {
+                            Button(
+                                onClick = onReshareTagged,
+                                colors = ButtonDefaults.buttonColors(containerColor = StarPrimary),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tag_notif_reshare_${item.postId}")
+                            ) {
+                                Text("Reshare", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (onRemoveMyTag != null) {
+                            OutlinedButton(
+                                onClick = onRemoveMyTag,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tag_notif_remove_${item.postId}")
+                            ) {
+                                Text("Remove Tag", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -562,6 +624,8 @@ private fun getIconBackgroundColor(type: NotifType): Color {
         NotifType.COLLAB_INVITE -> StarPrimary.copy(alpha = 0.16f)
         NotifType.COLLAB_ACCEPTED -> FriendEmerald.copy(alpha = 0.16f)
         NotifType.COLLAB_DECLINED, NotifType.COLLAB_LEFT -> Color(0xFFEF4444).copy(alpha = 0.14f)
+        NotifType.TAG_POST, NotifType.TAG_REEL, NotifType.TAG_STORY -> ReachCyan.copy(alpha = 0.16f)
+        NotifType.TAG_RESHARE -> FriendEmerald.copy(alpha = 0.16f)
         else -> StarPrimary.copy(alpha = 0.14f)
     }
 }
@@ -581,6 +645,8 @@ private fun getIconTintColor(type: NotifType): Color {
         NotifType.COLLAB_INVITE -> StarPrimaryLight
         NotifType.COLLAB_ACCEPTED -> FriendEmeraldGlow
         NotifType.COLLAB_DECLINED, NotifType.COLLAB_LEFT -> Color(0xFFEF4444)
+        NotifType.TAG_POST, NotifType.TAG_REEL, NotifType.TAG_STORY -> ReachCyanGlow
+        NotifType.TAG_RESHARE -> FriendEmeraldGlow
         else -> StarPrimaryLight
     }
 }
@@ -605,6 +671,8 @@ private fun getIconVector(type: NotifType): androidx.compose.ui.graphics.vector.
         NotifType.COLLAB_INVITE -> Icons.Filled.GroupAdd
         NotifType.COLLAB_ACCEPTED -> Icons.Filled.Handshake
         NotifType.COLLAB_DECLINED, NotifType.COLLAB_LEFT -> Icons.Filled.GroupRemove
+        NotifType.TAG_POST, NotifType.TAG_REEL, NotifType.TAG_STORY -> Icons.Filled.LocalOffer
+        NotifType.TAG_RESHARE -> Icons.Filled.Repeat
         else -> Icons.Filled.Notifications
     }
 }
@@ -615,6 +683,9 @@ private fun getDestinationLabel(item: NotificationItem): String? {
         item.type == NotifType.COLLAB_INVITE -> "Review Collab"
         item.type == NotifType.COLLAB_ACCEPTED -> if (item.postId != null) "View Collab" else "Collaborations"
         item.type == NotifType.COLLAB_DECLINED || item.type == NotifType.COLLAB_LEFT -> "Collaborations"
+        item.type == NotifType.TAG_STORY -> "View Story"
+        item.type == NotifType.TAG_REEL -> "Watch Reel"
+        item.type == NotifType.TAG_POST || item.type == NotifType.TAG_RESHARE -> "View Post"
         item.actorUser != null && (item.type == NotifType.FAN_GAINED || item.type == NotifType.FRIEND_CONNECTED) -> "View Profile"
         item.type == NotifType.MENTION && item.postId != null -> "View Mention"
         item.type == NotifType.MENTION && item.actorUser != null -> "View Profile"

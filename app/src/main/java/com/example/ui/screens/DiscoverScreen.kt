@@ -66,6 +66,9 @@ fun DiscoverScreen(
     discoverWebInsight: DiscoverWebInsight = DiscoverWebInsight(),
     onRetryWebInsight: () -> Unit = {},
     onAskAkashAiWithQuery: (String) -> Unit = {},
+    onOpenTaggedPeople: ((Post) -> Unit)? = null,
+    onResharePost: ((Post) -> Unit)? = null,
+    onOpenOriginalPost: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var localSearchQuery by remember(searchQuery) { mutableStateOf(searchQuery) }
@@ -99,6 +102,10 @@ fun DiscoverScreen(
                  it.collaborators.any { c ->
                      c.name.contains(effectiveSearchQuery, ignoreCase = true) ||
                          c.username.contains(effectiveSearchQuery, ignoreCase = true)
+                 } ||
+                 it.mediaTags.any { t ->
+                     t.name.contains(effectiveSearchQuery, ignoreCase = true) ||
+                         t.username.contains(effectiveSearchQuery, ignoreCase = true)
                  })
             }.distinctBy { it.id }
 
@@ -111,6 +118,10 @@ fun DiscoverScreen(
                  it.collaborators.any { c ->
                      c.name.contains(effectiveSearchQuery, ignoreCase = true) ||
                          c.username.contains(effectiveSearchQuery, ignoreCase = true)
+                 } ||
+                 it.mediaTags.any { t ->
+                     t.name.contains(effectiveSearchQuery, ignoreCase = true) ||
+                         t.username.contains(effectiveSearchQuery, ignoreCase = true)
                  })
             }.distinctBy { it.id }
 
@@ -908,7 +919,10 @@ fun DiscoverScreen(
                         onCollaboratorClick = onCreatorClick,
                         onMentionClick = onMentionClick,
                         onToggleLike = { onToggleLikePost(post.id) },
-                        onToggleSave = { onToggleSavePost(post.id) }
+                        onToggleSave = { onToggleSavePost(post.id) },
+                        onOpenTaggedPeople = onOpenTaggedPeople?.let { cb -> { cb(post) } },
+                        onReshareClick = onResharePost?.let { cb -> { cb(post) } },
+                        onOpenOriginalPost = onOpenOriginalPost
                     )
                 }
             }
@@ -1272,7 +1286,10 @@ fun ExplorePostCard(
     onCollaboratorClick: (String) -> Unit = { onCreatorClick() },
     onMentionClick: (String) -> Unit = {},
     onToggleLike: () -> Unit,
-    onToggleSave: () -> Unit
+    onToggleSave: () -> Unit,
+    onOpenTaggedPeople: (() -> Unit)? = null,
+    onReshareClick: (() -> Unit)? = null,
+    onOpenOriginalPost: ((String) -> Unit)? = null
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1374,15 +1391,27 @@ fun ExplorePostCard(
                 )
             }
 
+            // Reshare attribution card if this is a Feed reshare
+            post.reshareAttribution?.let { attr ->
+                Spacer(modifier = Modifier.height(10.dp))
+                ReshareAttributionCard(
+                    attribution = attr,
+                    onOpenOriginalPost = { origId -> onOpenOriginalPost?.invoke(origId) },
+                    onCreatorClick = onCollaboratorClick
+                )
+            }
+
             // Media Container
             Spacer(modifier = Modifier.height(10.dp))
-            if (post.type == PostType.PHOTO && post.effectiveMediaUris.size > 1) {
-                CarouselMediaPager(
+            if (post.type == PostType.PHOTO && post.effectiveMediaUris.isNotEmpty()) {
+                TaggedMediaFrame(
+                    postId = post.id,
                     mediaUris = post.effectiveMediaUris,
+                    mediaTags = post.mediaTags,
+                    onCreatorClick = onCollaboratorClick,
+                    onOpenTaggedList = { onOpenTaggedPeople?.invoke() },
                     height = 190.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("explore_post_media_${post.id}")
+                    modifier = Modifier.testTag("explore_post_media_${post.id}")
                 )
             } else {
                 Box(
@@ -1509,6 +1538,29 @@ fun ExplorePostCard(
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+
+                    if (onReshareClick != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable { onReshareClick() }
+                                .testTag("explore_reshare_${post.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Repeat,
+                                contentDescription = "Reshare",
+                                tint = StarPrimaryLight,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Reshare",
+                                fontSize = 12.sp,
+                                color = StarPrimaryLight,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
 

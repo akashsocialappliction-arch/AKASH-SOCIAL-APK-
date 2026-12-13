@@ -699,6 +699,13 @@ class StarPulseRepository(contextParam: Context? = null) {
         _collaborationActionError.value = null
     }
 
+    private val _tagActionError = MutableStateFlow<String?>(null)
+    val tagActionError: StateFlow<String?> = _tagActionError.asStateFlow()
+
+    fun clearTagActionError() {
+        _tagActionError.value = null
+    }
+
     init {
         activeScopes.add(scope)
         checkAndApplyMigration()
@@ -1580,7 +1587,10 @@ class StarPulseRepository(contextParam: Context? = null) {
         trimEndMs: Long = 0L,
         privacy: PostPrivacy = PostPrivacy.PUBLIC,
         mediaUris: List<String> = emptyList(),
-        invitedCollaboratorIds: List<String> = emptyList()
+        invitedCollaboratorIds: List<String> = emptyList(),
+        mediaTags: List<MediaTag> = emptyList(),
+        resharedFromPostId: String? = null,
+        reshareAttribution: ReshareAttribution? = null
     ): Post {
         val me = _currentUser.value
         val estimatedReach = when (type) {
@@ -1597,6 +1607,7 @@ class StarPulseRepository(contextParam: Context? = null) {
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
+        val normalizedTags = normalizeMediaTags(mediaTags, taggedByUserId = me.id)
 
         val newPost = Post(
             id = "post_${System.currentTimeMillis()}",
@@ -1631,7 +1642,10 @@ class StarPulseRepository(contextParam: Context? = null) {
             videoCropAspect = videoCropAspect,
             trimStartMs = trimStartMs,
             trimEndMs = trimEndMs,
-            privacy = privacy
+            privacy = privacy,
+            mediaTags = normalizedTags,
+            resharedFromPostId = resharedFromPostId,
+            reshareAttribution = reshareAttribution
         )
 
         _posts.update { listOf(newPost) + it }
@@ -1670,6 +1684,10 @@ class StarPulseRepository(contextParam: Context? = null) {
             postId = newPost.id,
             contextLabel = postLabel,
             snippet = caption
+        )
+        dispatchMediaTagNotifications(
+            content = newPost,
+            tags = normalizedTags
         )
 
         invitedCollaboratorIds.distinct().forEach { targetCreatorId ->
@@ -3800,7 +3818,8 @@ class StarPulseRepository(contextParam: Context? = null) {
         newHashtags: List<String> = emptyList(),
         newMentions: List<String> = emptyList(),
         newPrivacy: PostPrivacy = PostPrivacy.PUBLIC,
-        newMediaUris: List<String>? = null
+        newMediaUris: List<String>? = null,
+        newMediaTags: List<MediaTag>? = null
     ): Result<Post> {
         val me = _currentUser.value
         val target = _posts.value.find { it.id == postId }
@@ -3809,18 +3828,27 @@ class StarPulseRepository(contextParam: Context? = null) {
             return Result.failure(SecurityException("Only the original creator can edit this post."))
         }
         val cleanUris = newMediaUris?.map { it.trim() }?.filter { it.isNotBlank() }?.distinct()
+        val oldTaggedIds = target.mediaTags.map { it.userId }.toSet()
+        val normalizedNewTags = newMediaTags?.let { normalizeMediaTags(it, taggedByUserId = me.id) }
         val updated = target.copy(
             caption = newCaption,
             hashtags = if (newHashtags.isNotEmpty()) newHashtags else target.hashtags,
             mentions = if (newMentions.isNotEmpty()) newMentions else target.mentions,
             privacy = newPrivacy,
             mediaUris = cleanUris ?: target.mediaUris,
-            mediaUri = cleanUris?.firstOrNull() ?: target.mediaUri
+            mediaUri = cleanUris?.firstOrNull() ?: target.mediaUri,
+            mediaTags = normalizedNewTags ?: target.mediaTags
         )
         _posts.update { list -> list.map { if (it.id == postId) updated else it } }
         _collaborations.update { list ->
             list.map { c ->
                 if (c.contentId == postId) c.copy(contentPreview = newCaption.take(120), postPrivacy = newPrivacy) else c
+            }
+        }
+        if (normalizedNewTags != null) {
+            val newlyAdded = normalizedNewTags.filter { it.userId !in oldTaggedIds }
+            if (newlyAdded.isNotEmpty()) {
+                dispatchMediaTagNotifications(updated, newlyAdded)
             }
         }
         saveAllState()
@@ -3835,6 +3863,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                         put("mentions", org.json.JSONArray(updated.mentions))
                         put("privacy", updated.privacy.name)
                         put("mediaUris", org.json.JSONArray(updated.effectiveMediaUris))
+                        if (normalizedNewTags != null) {
+                            put("mediaTags", mediaTagsToJsonArray(updated.mediaTags))
+                        }
                     }
                     val reqBuilder = Request.Builder()
                         .url(getProxyEndpoint("/api/posts/edit"))
@@ -4187,6 +4218,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                     obj.put("mediaUris", org.json.JSONArray(d.mediaUris))
                     obj.put("privacy", d.privacy.name)
                     obj.put("collaboratorUserIds", org.json.JSONArray(d.collaboratorUserIds))
+                    obj.put("mediaTags", mediaTagsToJsonArray(d.mediaTags))
                     obj.put("savedAtText", d.savedAtText)
                     if (d.audioTrack != null) {
                         val aObj = org.json.JSONObject()
@@ -4262,6 +4294,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                         collabSummaryArr.put(csObj)
                     }
                     obj.put("collaborators", collabSummaryArr)
+                    obj.put("mediaTags", mediaTagsToJsonArray(p.mediaTags))
+                    p.resharedFromPostId?.let { obj.put("resharedFromPostId", it) }
+                    reshareAttributionToJson(p.reshareAttribution)?.let { obj.put("reshareAttribution", it) }
                     if (p.audioTrack != null) {
                         obj.put("audioTitle", p.audioTrack.title)
                         obj.put("audioArtist", p.audioTrack.artist)
@@ -5095,6 +5130,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                             storyAudience = sAudience,
                             storyExpiresAtMs = sExpires,
                             collaborators = restoredCollabs,
+                            mediaTags = parseMediaTagsJsonArray(o.optJSONArray("mediaTags")),
+                            resharedFromPostId = o.optString("resharedFromPostId", "").ifBlank { null },
+                            reshareAttribution = parseReshareAttributionJson(o.optJSONObject("reshareAttribution")),
                             timestampText = o.optString("timestampText", "Recently"),
                             comments = run {
                                 val commList = mutableListOf<Comment>()
@@ -5238,7 +5276,8 @@ class StarPulseRepository(contextParam: Context? = null) {
                                 savedAtText = o.optString("savedAtText", "Saved draft"),
                                 audioTrack = draftAudio,
                                 privacy = PostPrivacy.fromWire(o.optString("privacy", "PUBLIC")),
-                                collaboratorUserIds = draftCollabs
+                                collaboratorUserIds = draftCollabs,
+                                mediaTags = parseMediaTagsJsonArray(o.optJSONArray("mediaTags"))
                             )
                         )
                     }
@@ -6496,7 +6535,9 @@ class StarPulseRepository(contextParam: Context? = null) {
             NotifType.LIVE_STARTED -> currentPrefs.liveNotifications
             NotifType.SYSTEM_ANNOUNCEMENT, NotifType.SECURITY_ALERT -> currentPrefs.systemAnnouncements
             NotifType.COLLAB_INVITE, NotifType.COLLAB_ACCEPTED,
-            NotifType.COLLAB_DECLINED, NotifType.COLLAB_LEFT -> true
+            NotifType.COLLAB_DECLINED, NotifType.COLLAB_LEFT,
+            NotifType.TAG_POST, NotifType.TAG_REEL,
+            NotifType.TAG_STORY, NotifType.TAG_RESHARE -> true
             else -> true
         }
         if (!isAllowed) return
@@ -6837,6 +6878,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                     put("mediaUri", post.mediaUri ?: post.effectiveMediaUris.firstOrNull() ?: "")
                     put("mediaUris", org.json.JSONArray(post.effectiveMediaUris))
                     put("collaborators", collaboratorsToJsonArray(post.collaborators))
+                    put("mediaTags", mediaTagsToJsonArray(post.mediaTags))
+                    post.resharedFromPostId?.let { put("resharedFromPostId", it) }
+                    reshareAttributionToJson(post.reshareAttribution)?.let { put("reshareAttribution", it) }
                     put("likedByUserIds", org.json.JSONArray(post.likedByUserIds))
                     put("thumbnailUri", post.thumbnailUri ?: "")
                     put("videoDurationSeconds", post.videoDurationSeconds)
@@ -7074,7 +7118,10 @@ class StarPulseRepository(contextParam: Context? = null) {
         originalAudioVolume: Float = 1.0f,
         isOriginalMuted: Boolean = false,
         mediaUris: List<String> = emptyList(),
-        invitedCollaboratorIds: List<String> = emptyList()
+        invitedCollaboratorIds: List<String> = emptyList(),
+        mediaTags: List<MediaTag> = emptyList(),
+        resharedFromPostId: String? = null,
+        reshareAttribution: ReshareAttribution? = null
     ): Post {
         val me = _currentUser.value
         val now = System.currentTimeMillis()
@@ -7082,6 +7129,7 @@ class StarPulseRepository(contextParam: Context? = null) {
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
+        val normalizedTags = normalizeMediaTags(mediaTags, taggedByUserId = me.id)
         val story = Post(
             id = "story_${me.id}_$now",
             authorId = me.id,
@@ -7113,7 +7161,10 @@ class StarPulseRepository(contextParam: Context? = null) {
             storyMusicVolume = musicVolume,
             storyOriginalAudioVolume = originalAudioVolume,
             isStoryOriginalMuted = isOriginalMuted,
-            storyExpiresAtMs = now + 24 * 3600 * 1000L
+            storyExpiresAtMs = now + 24 * 3600 * 1000L,
+            mediaTags = normalizedTags,
+            resharedFromPostId = resharedFromPostId,
+            reshareAttribution = reshareAttribution
         )
 
         _stories.update { listOf(story) + it }
@@ -7126,6 +7177,10 @@ class StarPulseRepository(contextParam: Context? = null) {
             postId = story.id,
             contextLabel = "a Story",
             snippet = caption
+        )
+        dispatchMediaTagNotifications(
+            content = story,
+            tags = normalizedTags
         )
 
         invitedCollaboratorIds.distinct().forEach { targetCreatorId ->
@@ -7235,6 +7290,9 @@ class StarPulseRepository(contextParam: Context? = null) {
                     put("mediaUri", story.mediaUri ?: story.effectiveMediaUris.firstOrNull() ?: "")
                     put("mediaUris", org.json.JSONArray(story.effectiveMediaUris))
                     put("collaborators", collaboratorsToJsonArray(story.collaborators))
+                    put("mediaTags", mediaTagsToJsonArray(story.mediaTags))
+                    story.resharedFromPostId?.let { put("resharedFromPostId", it) }
+                    reshareAttributionToJson(story.reshareAttribution)?.let { put("reshareAttribution", it) }
                     put("mediaRes", story.mediaRes ?: JSONObject.NULL)
                     put("durationSeconds", story.videoDurationSeconds)
                     put("storyAudience", story.storyAudience.name)
@@ -7659,6 +7717,570 @@ class StarPulseRepository(contextParam: Context? = null) {
             }
         }
         return Result.success(updated)
+    }
+
+    // =========================================================================
+    // INSTANT PEOPLE TAGGING & RESHARE SYSTEM
+    // =========================================================================
+
+    private fun mediaTagsToJsonArray(tags: List<MediaTag>): org.json.JSONArray {
+        val arr = org.json.JSONArray()
+        tags.forEach { t ->
+            arr.put(JSONObject().apply {
+                put("userId", t.userId)
+                put("username", t.username.removePrefix("@"))
+                put("name", t.name)
+                if (!t.avatarUri.isNullOrBlank()) put("avatarUri", t.avatarUri)
+                put("avatarRes", t.avatarRes ?: JSONObject.NULL)
+                put("isVerified", t.isVerified)
+                put("hasVipStar", t.hasVipStar)
+                put("mediaIndex", t.mediaIndex)
+                if (t.xFraction != null) put("xFraction", t.xFraction.toDouble())
+                if (t.yFraction != null) put("yFraction", t.yFraction.toDouble())
+                put("taggedByUserId", t.taggedByUserId)
+                put("createdAtMs", t.createdAtMs)
+            })
+        }
+        return arr
+    }
+
+    private fun parseMediaTagsJsonArray(arr: org.json.JSONArray?): List<MediaTag> {
+        if (arr == null) return emptyList()
+        val parsed = mutableListOf<MediaTag>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val uid = o.optString("userId", "").trim()
+            if (uid.isBlank() || !seen.add(uid)) continue
+            val x = if (o.has("xFraction") && !o.isNull("xFraction")) o.optDouble("xFraction", Double.NaN).takeIf { !it.isNaN() }?.toFloat()?.coerceIn(0.05f, 0.95f) else null
+            val y = if (o.has("yFraction") && !o.isNull("yFraction")) o.optDouble("yFraction", Double.NaN).takeIf { !it.isNaN() }?.toFloat()?.coerceIn(0.05f, 0.95f) else null
+            parsed.add(
+                MediaTag(
+                    userId = uid,
+                    username = o.optString("username", "").removePrefix("@"),
+                    name = o.optString("name", ""),
+                    avatarUri = o.optString("avatarUri", "").ifBlank { null },
+                    avatarRes = if (o.optInt("avatarRes", 0) != 0) o.optInt("avatarRes") else null,
+                    isVerified = o.optBoolean("isVerified", false),
+                    hasVipStar = o.optBoolean("hasVipStar", false),
+                    mediaIndex = o.optInt("mediaIndex", 0).coerceAtLeast(0),
+                    xFraction = x,
+                    yFraction = y,
+                    taggedByUserId = o.optString("taggedByUserId", ""),
+                    createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis())
+                )
+            )
+        }
+        return parsed
+    }
+
+    private fun reshareAttributionToJson(attr: ReshareAttribution?): JSONObject? {
+        if (attr == null) return null
+        return JSONObject().apply {
+            put("postId", attr.postId)
+            put("authorId", attr.authorId)
+            put("authorName", attr.authorName)
+            put("authorUsername", attr.authorUsername.removePrefix("@"))
+            put("postType", attr.postType.name)
+            put("captionPreview", attr.captionPreview)
+            if (!attr.mediaPreviewUri.isNullOrBlank()) put("mediaPreviewUri", attr.mediaPreviewUri)
+        }
+    }
+
+    private fun parseReshareAttributionJson(o: JSONObject?): ReshareAttribution? {
+        if (o == null) return null
+        val pid = o.optString("postId", "").trim()
+        if (pid.isBlank()) return null
+        val pType = try { PostType.valueOf(o.optString("postType", "PHOTO")) } catch (_: Exception) { PostType.PHOTO }
+        return ReshareAttribution(
+            postId = pid,
+            authorId = o.optString("authorId", ""),
+            authorName = o.optString("authorName", ""),
+            authorUsername = o.optString("authorUsername", "").removePrefix("@"),
+            postType = pType,
+            captionPreview = o.optString("captionPreview", ""),
+            mediaPreviewUri = o.optString("mediaPreviewUri", "").ifBlank { null }
+        )
+    }
+
+    fun buildMediaTagForUser(
+        user: User,
+        mediaIndex: Int = 0,
+        xFraction: Float? = null,
+        yFraction: Float? = null,
+        taggedByUserId: String = _currentUser.value.id
+    ): MediaTag {
+        return MediaTag(
+            userId = user.id,
+            username = user.displayUsername,
+            name = user.name,
+            avatarUri = user.avatarUri,
+            avatarRes = user.avatarDrawableRes,
+            isVerified = user.isVerified,
+            hasVipStar = user.vipStarActive,
+            mediaIndex = mediaIndex.coerceAtLeast(0),
+            xFraction = xFraction?.coerceIn(0.06f, 0.94f),
+            yFraction = yFraction?.coerceIn(0.06f, 0.94f),
+            taggedByUserId = taggedByUserId
+        )
+    }
+
+    private fun normalizeMediaTags(rawTags: List<MediaTag>, taggedByUserId: String): List<MediaTag> {
+        val out = mutableListOf<MediaTag>()
+        val seenIds = mutableSetOf<String>()
+        rawTags.forEach { raw ->
+            val targetId = raw.userId.trim()
+            if (targetId.isBlank() || targetId == taggedByUserId || !seenIds.add(targetId)) return@forEach
+            val targetUser = getUserById(targetId)
+            if (targetUser != null) {
+                if (!isRegisteredNonGuestUser(targetUser) || !isCreatorVisibleToCurrentUser(targetUser)) return@forEach
+                out.add(
+                    MediaTag(
+                        userId = targetUser.id,
+                        username = targetUser.displayUsername,
+                        name = targetUser.name,
+                        avatarUri = targetUser.avatarUri,
+                        avatarRes = targetUser.avatarDrawableRes,
+                        isVerified = targetUser.isVerified,
+                        hasVipStar = targetUser.vipStarActive,
+                        mediaIndex = raw.mediaIndex.coerceAtLeast(0),
+                        xFraction = raw.xFraction?.coerceIn(0.06f, 0.94f),
+                        yFraction = raw.yFraction?.coerceIn(0.06f, 0.94f),
+                        taggedByUserId = taggedByUserId,
+                        createdAtMs = raw.createdAtMs
+                    )
+                )
+            } else if (!targetId.startsWith("guest_") && raw.username.isNotBlank()) {
+                out.add(
+                    raw.copy(
+                        username = raw.username.removePrefix("@"),
+                        mediaIndex = raw.mediaIndex.coerceAtLeast(0),
+                        xFraction = raw.xFraction?.coerceIn(0.06f, 0.94f),
+                        yFraction = raw.yFraction?.coerceIn(0.06f, 0.94f),
+                        taggedByUserId = taggedByUserId
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun dispatchMediaTagNotifications(content: Post, tags: List<MediaTag>) {
+        val me = _currentUser.value
+        if (!isRegisteredNonGuestUser(me)) return
+        val contentType = content.type
+        val notifType = when (contentType) {
+            PostType.STORY -> NotifType.TAG_STORY
+            PostType.REEL, PostType.STAR_CLIP -> NotifType.TAG_REEL
+            else -> NotifType.TAG_POST
+        }
+        val noun = when (contentType) {
+            PostType.STORY -> "a Story"
+            PostType.REEL -> "a Reel"
+            PostType.STAR_CLIP -> "a StarClip"
+            PostType.VIDEO -> "a Video"
+            PostType.PHOTO -> "a post"
+        }
+        val snippet = content.caption.trim().take(70)
+        val now = System.currentTimeMillis()
+        tags.distinctBy { it.userId }.forEach { tag ->
+            val targetId = tag.userId
+            if (targetId == me.id) return@forEach
+            val targetUser = getUserById(targetId)
+            if (targetUser != null && (!isRegisteredNonGuestUser(targetUser) || !isCreatorVisibleToCurrentUser(targetUser))) {
+                return@forEach
+            }
+            postNotification(
+                NotificationItem(
+                    id = "notif_tag_${content.id}_${targetId}_$now",
+                    type = notifType,
+                    title = "${me.name} tagged you in $noun 🏷️",
+                    description = if (snippet.isNotBlank()) "\"$snippet\" • Tap to view or reshare" else "@${me.displayUsername} tagged you in $noun",
+                    timestampText = "Just now",
+                    actorUser = me,
+                    postId = content.id,
+                    isRead = false,
+                    recipientUserId = targetId
+                )
+            )
+        }
+    }
+
+    fun updatePostTags(contentId: String, newTags: List<MediaTag>): Result<Post> {
+        val me = _currentUser.value
+        if (!isRegisteredNonGuestUser(me)) {
+            val err = "Sign in with a registered creator account to manage tags."
+            _tagActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        val target = _posts.value.find { it.id == contentId } ?: _stories.value.find { it.id == contentId }
+            ?: return Result.failure(IllegalArgumentException("Content not found."))
+        if (target.authorId != me.id) {
+            val err = "Only the original creator can edit tags on this content."
+            _tagActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        val oldIds = target.mediaTags.map { it.userId }.toSet()
+        val normalized = normalizeMediaTags(newTags, taggedByUserId = me.id)
+        val updated = target.copy(mediaTags = normalized)
+
+        _posts.update { list -> list.map { if (it.id == contentId) updated else it } }
+        _stories.update { list -> list.map { if (it.id == contentId) updated else it } }
+
+        val newlyAdded = normalized.filter { it.userId !in oldIds }
+        if (newlyAdded.isNotEmpty()) {
+            dispatchMediaTagNotifications(updated, newlyAdded)
+        }
+        _tagActionError.value = null
+        saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                syncUpdatePostTagsOnBackendAsync(contentId, normalized)
+            }
+        }
+        return Result.success(updated)
+    }
+
+    fun removeMyTag(contentId: String, targetUserId: String = _currentUser.value.id): Result<Post> {
+        val me = _currentUser.value
+        if (!isRegisteredNonGuestUser(me)) {
+            val err = "Sign in with a registered account to remove tags."
+            _tagActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        val target = _posts.value.find { it.id == contentId } ?: _stories.value.find { it.id == contentId }
+            ?: return Result.failure(IllegalArgumentException("Content not found."))
+        if (me.id != targetUserId && me.id != target.authorId) {
+            val err = "You can only remove your own tag."
+            _tagActionError.value = err
+            return Result.failure(SecurityException(err))
+        }
+        val updated = target.copy(mediaTags = target.mediaTags.filterNot { it.userId == targetUserId })
+        _posts.update { list -> list.map { if (it.id == contentId) updated else it } }
+        _stories.update { list -> list.map { if (it.id == contentId) updated else it } }
+        _tagActionError.value = null
+        saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                syncRemoveTagOnBackendAsync(contentId, targetUserId)
+            }
+        }
+        return Result.success(updated)
+    }
+
+    fun getTaggedPostsForProfile(userId: String): List<Post> {
+        val viewerId = _currentUser.value.id
+        if (userId.isBlank()) return emptyList()
+        if (userId != viewerId) {
+            val targetUser = getUserById(userId)
+            if (targetUser != null && !isCreatorVisibleToCurrentUser(targetUser)) return emptyList()
+        }
+        return _posts.value
+            .filter { post ->
+                post.type != PostType.STORY &&
+                    post.isUserTagged(userId) &&
+                    canViewerSeePost(viewerId, post)
+            }
+            .distinctBy { it.id }
+    }
+
+    fun canResharePost(source: Post, callerId: String = _currentUser.value.id): Result<Unit> {
+        val me = getUserById(callerId) ?: _currentUser.value
+        if (!isRegisteredNonGuestUser(me)) {
+            return Result.failure(SecurityException("Sign in with a registered creator account to reshare content."))
+        }
+        if (source.type == PostType.STORY) {
+            val visible = source.authorId == callerId || getVisibleStories().any { it.id == source.id }
+            if (!visible) {
+                return Result.failure(SecurityException("You do not have permission to reshare this Story."))
+            }
+            if (source.authorId != callerId && source.storyAudience == StoryAudience.PRIVATE) {
+                return Result.failure(SecurityException("Private Stories cannot be reshared."))
+            }
+        } else {
+            if (!canViewerSeePost(callerId, source)) {
+                return Result.failure(SecurityException("You do not have permission to view or reshare this content."))
+            }
+            if (source.authorId != callerId && (source.privacy == PostPrivacy.PRIVATE || source.privacy == PostPrivacy.CLOSE_FRIENDS)) {
+                return Result.failure(SecurityException("Private or Close Friends posts cannot be reshared publicly."))
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    private fun buildReshareAttribution(source: Post): ReshareAttribution {
+        val previewMedia = source.thumbnailUri ?: source.mediaUri ?: source.effectiveMediaUris.firstOrNull()
+        return ReshareAttribution(
+            postId = source.id,
+            authorId = source.authorId,
+            authorName = source.authorName,
+            authorUsername = source.authorUsername.removePrefix("@"),
+            postType = source.type,
+            captionPreview = source.caption.take(140),
+            mediaPreviewUri = previewMedia
+        )
+    }
+
+    fun resharePostToStory(
+        sourcePostId: String,
+        caption: String = "",
+        audience: StoryAudience = StoryAudience.FANS_FRIENDS
+    ): Result<Post> {
+        val me = _currentUser.value
+        val source = _posts.value.find { it.id == sourcePostId } ?: _stories.value.find { it.id == sourcePostId }
+            ?: return Result.failure(IllegalArgumentException("Original content to reshare was not found."))
+        val permCheck = canResharePost(source, me.id)
+        if (permCheck.isFailure) {
+            _tagActionError.value = permCheck.exceptionOrNull()?.message
+            return Result.failure(permCheck.exceptionOrNull()!!)
+        }
+
+        val attr = buildReshareAttribution(source)
+        val finalCaption = caption.trim().ifBlank {
+            "Reshared @${attr.authorUsername}: ${source.caption.take(100)}".trim()
+        }
+        val now = System.currentTimeMillis()
+        val story = Post(
+            id = "story_reshare_${me.id}_$now",
+            authorId = me.id,
+            authorName = me.name,
+            authorUsername = me.username,
+            authorAvatarRes = me.avatarDrawableRes,
+            authorAvatarUri = me.avatarUri,
+            authorHasVipStar = me.vipStarActive,
+            authorHasCreatorBadge = me.isCreator || me.isDeveloper,
+            authorHasDeveloperBadge = me.isDeveloper,
+            type = PostType.STORY,
+            caption = finalCaption,
+            hashtags = (source.hashtags + "#Reshare").distinct(),
+            mediaUri = source.mediaUri ?: source.effectiveMediaUris.firstOrNull(),
+            mediaUris = source.effectiveMediaUris,
+            mediaRes = source.mediaRes,
+            thumbnailUri = source.thumbnailUri,
+            videoDurationSeconds = if (source.videoDurationSeconds > 0) source.videoDurationSeconds else 15,
+            reachCount = (25..50).random().toLong(),
+            viewsCount = 0L,
+            likesCount = 0,
+            commentsCount = 0,
+            sharesCount = 0,
+            savesCount = 0,
+            timestampText = "Just now",
+            timestampMs = now,
+            audioTrack = source.audioTrack,
+            storyAudience = audience,
+            storyExpiresAtMs = now + 24 * 3600 * 1000L,
+            resharedFromPostId = source.id,
+            reshareAttribution = attr
+        )
+
+        _stories.update { listOf(story) + it }
+        _posts.update { list ->
+            val bumped = list.map { p ->
+                if (p.id == source.id) p.copy(sharesCount = p.sharesCount + 1) else p
+            }
+            listOf(story) + bumped
+        }
+        _currentUser.value = me.copy(postsCount = me.postsCount + 1, sharesCount = me.sharesCount + 1)
+        if (source.authorId != me.id) {
+            postNotification(
+                NotificationItem(
+                    id = "notif_reshare_story_${source.id}_${me.id}_$now",
+                    type = NotifType.TAG_RESHARE,
+                    title = "${me.name} reshared your post to their Story 🔁",
+                    description = finalCaption.take(80),
+                    timestampText = "Just now",
+                    actorUser = me,
+                    postId = story.id,
+                    isRead = false,
+                    recipientUserId = source.authorId
+                )
+            )
+        }
+        _tagActionError.value = null
+        saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                syncReshareToBackendAsync(source.id, "STORY", story.id, finalCaption, audience = audience.name)
+            }
+        }
+        return Result.success(story)
+    }
+
+    fun resharePostToFeed(
+        sourcePostId: String,
+        caption: String = "",
+        privacy: PostPrivacy = PostPrivacy.PUBLIC
+    ): Result<Post> {
+        val me = _currentUser.value
+        val source = _posts.value.find { it.id == sourcePostId } ?: _stories.value.find { it.id == sourcePostId }
+            ?: return Result.failure(IllegalArgumentException("Original content to reshare was not found."))
+        val permCheck = canResharePost(source, me.id)
+        if (permCheck.isFailure) {
+            _tagActionError.value = permCheck.exceptionOrNull()?.message
+            return Result.failure(permCheck.exceptionOrNull()!!)
+        }
+
+        val attr = buildReshareAttribution(source)
+        val finalCaption = caption.trim().ifBlank {
+            "Reshared from @${attr.authorUsername}: ${source.caption.take(110)}".trim()
+        }
+        val targetType = when (source.type) {
+            PostType.VIDEO, PostType.REEL, PostType.STAR_CLIP -> source.type
+            else -> PostType.PHOTO
+        }
+        val now = System.currentTimeMillis()
+        val feedPost = Post(
+            id = "post_reshare_${me.id}_$now",
+            authorId = me.id,
+            authorName = me.name,
+            authorUsername = me.username,
+            authorAvatarRes = me.avatarDrawableRes,
+            authorAvatarUri = me.avatarUri,
+            authorHasVipStar = me.vipStarActive,
+            authorHasCreatorBadge = me.isCreator || me.isDeveloper,
+            authorHasDeveloperBadge = me.isDeveloper,
+            type = targetType,
+            caption = finalCaption,
+            hashtags = (source.hashtags + "#Reshare").distinct(),
+            mediaRes = source.mediaRes,
+            mediaUri = source.mediaUri ?: source.effectiveMediaUris.firstOrNull(),
+            mediaUris = source.effectiveMediaUris,
+            thumbnailUri = source.thumbnailUri,
+            audioTrack = source.audioTrack,
+            videoDurationSeconds = source.videoDurationSeconds,
+            reachCount = (35..75).random().toLong(),
+            viewsCount = 45L,
+            likesCount = 0,
+            commentsCount = 0,
+            sharesCount = 0,
+            savesCount = 0,
+            timestampText = "Just now",
+            timestampMs = now,
+            privacy = privacy,
+            resharedFromPostId = source.id,
+            reshareAttribution = attr
+        )
+
+        _posts.update { list ->
+            val bumped = list.map { p ->
+                if (p.id == source.id) p.copy(sharesCount = p.sharesCount + 1, repostsCount = p.repostsCount + 1) else p
+            }
+            listOf(feedPost) + bumped
+        }
+        _currentUser.value = me.copy(
+            postsCount = me.postsCount + 1,
+            sharesCount = me.sharesCount + 1,
+            repostsCount = me.repostsCount + 1
+        )
+        if (source.authorId != me.id) {
+            postNotification(
+                NotificationItem(
+                    id = "notif_reshare_feed_${source.id}_${me.id}_$now",
+                    type = NotifType.TAG_RESHARE,
+                    title = "${me.name} reshared your post to Feed 🔁",
+                    description = finalCaption.take(80),
+                    timestampText = "Just now",
+                    actorUser = me,
+                    postId = feedPost.id,
+                    isRead = false,
+                    recipientUserId = source.authorId
+                )
+            )
+        }
+        _tagActionError.value = null
+        saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                syncReshareToBackendAsync(source.id, "FEED", feedPost.id, finalCaption, privacy = privacy.name)
+            }
+        }
+        return Result.success(feedPost)
+    }
+
+    private suspend fun syncUpdatePostTagsOnBackendAsync(postId: String, tags: List<MediaTag>): Result<Unit> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val payload = JSONObject().apply {
+                put("postId", postId)
+                put("userId", me.id)
+                put("mediaTags", mediaTagsToJsonArray(tags))
+            }
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/posts/tags/update"))
+                .addHeader("X-User-Id", me.id)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" }).optString("message", "Tag update failed")
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun syncRemoveTagOnBackendAsync(postId: String, targetUserId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val payload = JSONObject().apply {
+                put("postId", postId)
+                put("userId", me.id)
+                put("targetUserId", targetUserId)
+            }
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/posts/tags/remove"))
+                .addHeader("X-User-Id", me.id)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" }).optString("message", "Tag removal failed")
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun syncReshareToBackendAsync(
+        sourcePostId: String,
+        targetType: String,
+        generatedId: String,
+        caption: String,
+        audience: String = "FANS_FRIENDS",
+        privacy: String = "PUBLIC"
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val me = _currentUser.value
+        try {
+            val payload = JSONObject().apply {
+                put("id", generatedId)
+                put("sourcePostId", sourcePostId)
+                put("userId", me.id)
+                put("targetType", targetType)
+                put("caption", caption)
+                put("storyAudience", audience)
+                put("privacy", privacy)
+            }
+            val reqBuilder = Request.Builder()
+                .url(getProxyEndpoint("/api/posts/reshare"))
+                .addHeader("X-User-Id", me.id)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+            httpApiClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" }).optString("message", "Reshare failed")
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     private fun syncPostEngagementToBackend(

@@ -38,6 +38,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.*
 import com.example.ui.components.CollaboratorPickerSheet
+import com.example.ui.components.TagPeopleSheet
 import com.example.ui.theme.*
 import kotlin.math.roundToInt
 
@@ -93,6 +94,34 @@ fun StoryStudioScreen(
         isOriginalMuted: Boolean,
         invitedCollaboratorIds: List<String>
     ) -> Unit)? = null,
+    tagCandidatesProvider: (String) -> List<User> = collaboratorCandidatesProvider,
+    buildMediaTagForUser: (User, Int, Float?, Float?) -> MediaTag = { u, idx, fx, fy ->
+        MediaTag(
+            userId = u.id,
+            username = u.displayUsername,
+            name = u.name,
+            avatarUri = u.avatarUri,
+            isVerified = u.isVerified,
+            hasVipStar = u.vipStarActive,
+            mediaIndex = idx,
+            xFraction = fx,
+            yFraction = fy
+        )
+    },
+    onPublishStoryFull: ((
+        caption: String,
+        mediaUri: String?,
+        mediaRes: Int?,
+        durationSeconds: Int,
+        audioTrack: AudioTrack?,
+        audience: StoryAudience,
+        textOverlays: List<StoryTextOverlay>,
+        musicVolume: Float,
+        originalAudioVolume: Float,
+        isOriginalMuted: Boolean,
+        invitedCollaboratorIds: List<String>,
+        mediaTags: List<MediaTag>
+    ) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -114,6 +143,10 @@ fun StoryStudioScreen(
     // Collaboration state
     var selectedStoryCollaborators by remember { mutableStateOf<List<User>>(emptyList()) }
     var isCollabPickerOpen by remember { mutableStateOf(false) }
+
+    // People Tagging state
+    var selectedStoryTags by remember { mutableStateOf<List<MediaTag>>(emptyList()) }
+    var isTagPickerOpen by remember { mutableStateOf(false) }
 
     // Text Overlays with Undo / Redo history
     var textOverlays by remember { mutableStateOf<List<StoryTextOverlay>>(emptyList()) }
@@ -454,6 +487,23 @@ fun StoryStudioScreen(
                     )
                 }
 
+                // Tag People Button
+                IconButton(
+                    onClick = { isTagPickerOpen = true },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (selectedStoryTags.isNotEmpty()) ReachCyan else Color.Black.copy(alpha = 0.45f))
+                        .testTag("story_tag_people_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.LocalOffer,
+                        contentDescription = "Tag People in Story",
+                        tint = if (selectedStoryTags.isNotEmpty()) Color.Black else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 // Audio Volume & Mute Controls Button
                 IconButton(
                     onClick = { isAudioDrawerOpen = true },
@@ -578,10 +628,35 @@ fun StoryStudioScreen(
                     )
                 }
 
+                if (selectedStoryTags.isNotEmpty()) {
+                    Text(
+                        text = "Tagged: " + selectedStoryTags.joinToString(", ") { "@${it.username.removePrefix("@")}" },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VipGold,
+                        modifier = Modifier.padding(bottom = 2.dp)
+                    )
+                }
+
                 Button(
                     onClick = {
                         val resolvedRes = if (mediaUri == null) R.drawable.post_artwork else null
-                        if (onPublishStoryWithCollabs != null) {
+                        if (onPublishStoryFull != null) {
+                            onPublishStoryFull(
+                                captionText,
+                                mediaUri,
+                                resolvedRes,
+                                mediaDuration,
+                                selectedMusic,
+                                selectedAudience,
+                                textOverlays,
+                                musicVolume,
+                                originalAudioVolume,
+                                isOriginalMuted,
+                                selectedStoryCollaborators.map { it.id },
+                                selectedStoryTags
+                            )
+                        } else if (onPublishStoryWithCollabs != null) {
                             onPublishStoryWithCollabs(
                                 captionText,
                                 mediaUri,
@@ -705,6 +780,28 @@ fun StoryStudioScreen(
                     }
                 },
                 onDismiss = { isCollabPickerOpen = false }
+            )
+        }
+
+        if (isTagPickerOpen) {
+            TagPeopleSheet(
+                title = "Tag People in Story",
+                isRegisteredUser = isRegisteredUser,
+                candidatesProvider = tagCandidatesProvider,
+                currentTags = selectedStoryTags,
+                hasPhotoMedia = false,
+                onToggleTag = { creator, idx, fx, fy ->
+                    val exists = selectedStoryTags.any { it.userId == creator.id }
+                    selectedStoryTags = if (exists) {
+                        selectedStoryTags.filterNot { it.userId == creator.id }
+                    } else {
+                        selectedStoryTags + buildMediaTagForUser(creator, idx, fx, fy)
+                    }
+                },
+                onRemoveTagUser = { uid ->
+                    selectedStoryTags = selectedStoryTags.filterNot { it.userId == uid }
+                },
+                onDismiss = { isTagPickerOpen = false }
             )
         }
     }

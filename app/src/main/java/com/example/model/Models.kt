@@ -301,7 +301,8 @@ data class DraftPost(
     val savedAtText: String = "Just now",
     val audioTrack: AudioTrack? = null,
     val privacy: PostPrivacy = PostPrivacy.PUBLIC,
-    val collaboratorUserIds: List<String> = emptyList()
+    val collaboratorUserIds: List<String> = emptyList(),
+    val mediaTags: List<MediaTag> = emptyList()
 )
 
 enum class CollaborationStatus(val label: String) {
@@ -355,12 +356,40 @@ enum class CollaborationFilterTab(val label: String) {
     CANCELLED("Cancelled")
 }
 
+data class MediaTag(
+    val userId: String,
+    val username: String,
+    val name: String,
+    val avatarUri: String? = null,
+    val avatarRes: Int? = null,
+    val isVerified: Boolean = false,
+    val hasVipStar: Boolean = false,
+    val mediaIndex: Int = 0,
+    val xFraction: Float? = null,
+    val yFraction: Float? = null,
+    val taggedByUserId: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class ReshareAttribution(
+    val postId: String,
+    val authorId: String,
+    val authorName: String,
+    val authorUsername: String,
+    val postType: PostType = PostType.PHOTO,
+    val captionPreview: String = "",
+    val mediaPreviewUri: String? = null
+)
+
 data class CreatePrefillData(
     val type: PostType = PostType.PHOTO,
     val caption: String = "",
     val mediaUris: List<String> = emptyList(),
     val hashtags: List<String> = emptyList(),
-    val audioTrack: AudioTrack? = null
+    val audioTrack: AudioTrack? = null,
+    val mediaTags: List<MediaTag> = emptyList(),
+    val resharedFromPostId: String? = null,
+    val reshareAttribution: ReshareAttribution? = null
 )
 
 data class Comment(
@@ -521,7 +550,10 @@ data class Post(
     val privacy: PostPrivacy = PostPrivacy.PUBLIC,
     val mediaUris: List<String> = emptyList(),
     val collaborators: List<CollaboratorSummary> = emptyList(),
-    val likedByUserIds: List<String> = emptyList()
+    val likedByUserIds: List<String> = emptyList(),
+    val mediaTags: List<MediaTag> = emptyList(),
+    val resharedFromPostId: String? = null,
+    val reshareAttribution: ReshareAttribution? = null
 ) {
     val isStory: Boolean get() = type == PostType.STORY
     val isStoryExpired: Boolean get() = isStory && storyExpiresAtMs > 0L && System.currentTimeMillis() > storyExpiresAtMs
@@ -534,6 +566,12 @@ data class Post(
         (listOf(authorId) + collaborators.map { it.userId }).filter { it.isNotBlank() }.distinct()
     fun isLikedBy(userId: String): Boolean =
         if (likedByUserIds.isNotEmpty()) userId in likedByUserIds else isLiked
+    fun taggedUserIds(): List<String> =
+        mediaTags.map { it.userId }.filter { it.isNotBlank() }.distinct()
+    fun tagsForPage(pageIndex: Int): List<MediaTag> =
+        mediaTags.filter { it.mediaIndex == pageIndex }
+    fun isUserTagged(userId: String): Boolean =
+        userId.isNotBlank() && mediaTags.any { it.userId == userId }
     fun formattedHandleAttribution(): String {
         val primary = "@${authorUsername.removePrefix("@")}"
         if (collaborators.isEmpty()) return primary
@@ -765,7 +803,11 @@ enum class NotifType {
     COLLAB_INVITE,
     COLLAB_ACCEPTED,
     COLLAB_DECLINED,
-    COLLAB_LEFT
+    COLLAB_LEFT,
+    TAG_POST,
+    TAG_REEL,
+    TAG_STORY,
+    TAG_RESHARE
 }
 
 data class NotificationPreferences(

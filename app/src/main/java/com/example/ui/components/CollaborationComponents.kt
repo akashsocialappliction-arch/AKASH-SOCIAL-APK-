@@ -596,13 +596,17 @@ fun EditPostSheet(
     onSaveEdit: (caption: String, privacy: PostPrivacy) -> Unit,
     onInviteCollaborator: (User) -> Unit,
     onCancelPendingInvite: (PostCollaboration) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onUpdatePostTags: ((List<MediaTag>) -> Unit)? = null
 ) {
     BackHandler(onBack = onDismiss)
 
     var caption by remember(post.id) { mutableStateOf(post.caption) }
     var privacy by remember(post.id) { mutableStateOf(post.privacy) }
+    var workingTags by remember(post.id, post.mediaTags) { mutableStateOf(post.mediaTags) }
     var showPicker by remember { mutableStateOf(false) }
+    var showTagPicker by remember { mutableStateOf(false) }
+    var showPinEditor by remember { mutableStateOf(false) }
 
     val pendingByUser = remember(postCollaborations) {
         postCollaborations
@@ -646,13 +650,18 @@ fun EditPostSheet(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close edit post")
                     }
                     Text(
-                        text = "Edit Post & Collaborators",
+                        text = "Edit Post, Tags & Collaborators",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
                     Button(
-                        onClick = { onSaveEdit(caption, privacy) },
+                        onClick = {
+                            if (onUpdatePostTags != null && workingTags != post.mediaTags) {
+                                onUpdatePostTags(workingTags)
+                            }
+                            onSaveEdit(caption, privacy)
+                        },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("edit_post_save_button")
@@ -702,6 +711,70 @@ fun EditPostSheet(
                                 .heightIn(min = 48.dp)
                                 .testTag("edit_post_privacy_${option.name.lowercase()}")
                         )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Tagged People Editor Section
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Tagged People (${workingTags.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Tag creators in this ${post.type.name.lowercase()} and notify them instantly.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showTagPicker = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("edit_post_tag_people_button")
+                    ) {
+                        Icon(Icons.Filled.LocalOffer, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Tag People")
+                    }
+                }
+
+                if (workingTags.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    workingTags.forEach { tag ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = StarPrimary.copy(alpha = 0.08f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                MiniCreatorAvatar(name = tag.name.ifBlank { tag.username }, avatarUri = tag.avatarUri, size = 32.dp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "@${tag.username.removePrefix("@")}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { workingTags = workingTags.filterNot { it.userId == tag.userId } },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Remove @${tag.username} tag")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -810,6 +883,71 @@ fun EditPostSheet(
             },
             onCancelPendingInvite = onCancelPendingInvite,
             onDismiss = { showPicker = false }
+        )
+    }
+
+    if (showTagPicker) {
+        TagPeopleSheet(
+            title = "Tag People in Post",
+            isRegisteredUser = isRegisteredUser,
+            candidatesProvider = candidatesProvider,
+            currentTags = workingTags,
+            hasPhotoMedia = post.type == PostType.PHOTO && post.effectiveMediaUris.isNotEmpty(),
+            onToggleTag = { creator, mediaIdx, fx, fy ->
+                val exists = workingTags.any { it.userId == creator.id }
+                workingTags = if (exists && fx == null) {
+                    workingTags.filterNot { it.userId == creator.id }
+                } else {
+                    workingTags.filterNot { it.userId == creator.id } + MediaTag(
+                        userId = creator.id,
+                        username = creator.displayUsername,
+                        name = creator.name,
+                        avatarUri = creator.avatarUri,
+                        avatarRes = creator.avatarDrawableRes,
+                        isVerified = creator.isVerified,
+                        hasVipStar = creator.vipStarActive,
+                        mediaIndex = mediaIdx,
+                        xFraction = fx,
+                        yFraction = fy,
+                        taggedByUserId = post.authorId
+                    )
+                }
+            },
+            onRemoveTagUser = { uid -> workingTags = workingTags.filterNot { it.userId == uid } },
+            onOpenPinEditor = {
+                showTagPicker = false
+                showPinEditor = true
+            },
+            onDismiss = { showTagPicker = false }
+        )
+    }
+
+    if (showPinEditor) {
+        PhotoPinTagEditorDialog(
+            mediaUris = post.effectiveMediaUris,
+            initialTags = workingTags,
+            isRegisteredUser = isRegisteredUser,
+            candidatesProvider = candidatesProvider,
+            buildTagForUser = { creator, idx, fx, fy ->
+                MediaTag(
+                    userId = creator.id,
+                    username = creator.displayUsername,
+                    name = creator.name,
+                    avatarUri = creator.avatarUri,
+                    avatarRes = creator.avatarDrawableRes,
+                    isVerified = creator.isVerified,
+                    hasVipStar = creator.vipStarActive,
+                    mediaIndex = idx,
+                    xFraction = fx,
+                    yFraction = fy,
+                    taggedByUserId = post.authorId
+                )
+            },
+            onSaveTags = { updated ->
+                workingTags = updated
+                showPinEditor = false
+            },
+            onDismiss = { showPinEditor = false }
         )
     }
 }

@@ -5,4 +5,11 @@
     <string name="collab_hub_title">Collaborations</string>
     <string name="collab_leave_title">Leave Collaboration?</string>
     <string name="collab_guest_required">Sign in with a registered creator account to invite or accept collaborations.</string>
+    <string name="tag_people_action">Tag People</string>
+    <string name="tag_on_photo_hint">Tap photo to tag people</string>
+    <string name="tag_remove_my_tag">Remove My Tag</string>
+    <string name="profile_tab_tagged">Tagged</string>
+    <string name="reshare_action">Reshare</string>
+    <string name="reshare_to_story">Add to Story</string>
+    <string name="reshare_to_feed">Reshare to Feed</string>
 </resources>

@@ -118,7 +118,8 @@ object NotificationHelper {
 
         val channelId = when (notif.type) {
             NotifType.FAN_GAINED, NotifType.FRIEND_CONNECTED -> CHANNEL_SOCIAL
-            NotifType.LIKE, NotifType.COMMENT, NotifType.COMMENT_REPLY, NotifType.MENTION -> CHANNEL_ENGAGEMENT
+            NotifType.LIKE, NotifType.COMMENT, NotifType.COMMENT_REPLY, NotifType.MENTION,
+            NotifType.TAG_POST, NotifType.TAG_REEL, NotifType.TAG_STORY, NotifType.TAG_RESHARE -> CHANNEL_ENGAGEMENT
             NotifType.TASK_REWARD, NotifType.VIP_STAR, NotifType.REACH_MILESTONE,
             NotifType.STORY_MILESTONE, NotifType.REEL_MILESTONE, NotifType.STREAK_MILESTONE -> CHANNEL_TASKS_REWARDS
             NotifType.LIVE_STARTED -> CHANNEL_LIVE

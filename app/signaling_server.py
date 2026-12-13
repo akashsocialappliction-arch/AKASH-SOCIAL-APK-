@@ -1428,6 +1428,12 @@ async def handle_client(reader, writer):
             story_id = body.get("id") or f"story_{int(time.time() * 1000)}"
             now_ms = int(time.time() * 1000)
             expires_at_ms = body.get("storyExpiresAtMs") or (now_ms + 24 * 3600 * 1000)
+            raw_story_tags = body.get("mediaTags")
+            normalized_story_tags = platform_engine._normalize_media_tags(
+                author_id=body.get("authorId", ""),
+                raw_tags=raw_story_tags if isinstance(raw_story_tags, list) else [],
+            )
+            reshare_attr = platform_engine._normalize_reshare_attribution(body.get("reshareAttribution"))
             story_obj = {
                 "id": story_id,
                 "authorId": body.get("authorId", ""),
@@ -1451,6 +1457,9 @@ async def handle_client(reader, writer):
                 "savesCount": 0,
                 "collaborators": body.get("collaborators", []),
                 "pendingCollaborationInvites": body.get("pendingCollaborationInvites", []),
+                "mediaTags": normalized_story_tags,
+                "resharedFromPostId": body.get("resharedFromPostId"),
+                "reshareAttribution": reshare_attr,
                 "timestampMs": now_ms,
                 "timestampText": "Just now",
                 "storyAudience": body.get("storyAudience", "FANS_FRIENDS"),
@@ -1465,7 +1474,14 @@ async def handle_client(reader, writer):
             stories = [s for s in stories if s.get("id") != story_id]
             stories.insert(0, story_obj)
             save_json(STORIES_DB_FILE, stories)
-            send_json_response(writer, {"status": "ok", "story": story_obj})
+            notifs = platform_engine._push_tag_notifications(story_obj, story_obj.get("authorId", ""), normalized_story_tags)
+            for notif in notifs:
+                rec_id = notif.get("recipientUserId")
+                if rec_id in connected_sockets:
+                    ws_payload = dict(notif)
+                    ws_payload["eventType"] = notif.get("type", "TAG_STORY")
+                    asyncio.create_task(connected_sockets[rec_id].send_text(json.dumps(ws_payload)))
+            send_json_response(writer, {"status": "ok", "story": story_obj, "notifications": notifs})
             return
 
         if "GET /api/stories" in req_str:
@@ -1655,10 +1671,16 @@ async def handle_client(reader, writer):
             writer.close()
             return
 
-        # 20. Posts, Reels & Canonical Shared Engagement API
+        # 20. Posts, Reels, Tags & Canonical Shared Engagement API
         if early_method == "POST" and early_path == "/api/posts":
             body = await read_json_body(reader, headers)
             res = platform_engine.create_or_update_post(body)
+            for notif in res.get("notifications", []):
+                rec_id = notif.get("recipientUserId")
+                if rec_id in connected_sockets:
+                    ws_payload = dict(notif)
+                    ws_payload["eventType"] = notif.get("type", "TAG_POST")
+                    asyncio.create_task(connected_sockets[rec_id].send_text(json.dumps(ws_payload)))
             send_json_response(writer, res)
             return
 
@@ -1667,6 +1689,59 @@ async def handle_client(reader, writer):
                 body = await read_json_body(reader, headers)
                 caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId") or body.get("authorId", ""))
                 res = platform_engine.edit_post(caller_id, body)
+                for notif in res.get("notifications", []):
+                    rec_id = notif.get("recipientUserId")
+                    if rec_id in connected_sockets:
+                        ws_payload = dict(notif)
+                        ws_payload["eventType"] = notif.get("type", "TAG_POST")
+                        asyncio.create_task(connected_sockets[rec_id].send_text(json.dumps(ws_payload)))
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
+        if early_method == "POST" and early_path == "/api/posts/tags/update":
+            try:
+                body = await read_json_body(reader, headers)
+                caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId") or body.get("authorId", ""))
+                res = platform_engine.update_post_tags(caller_id, body)
+                for notif in res.get("notifications", []):
+                    rec_id = notif.get("recipientUserId")
+                    if rec_id in connected_sockets:
+                        ws_payload = dict(notif)
+                        ws_payload["eventType"] = notif.get("type", "TAG_POST")
+                        asyncio.create_task(connected_sockets[rec_id].send_text(json.dumps(ws_payload)))
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
+        if early_method == "POST" and early_path == "/api/posts/tags/remove":
+            try:
+                body = await read_json_body(reader, headers)
+                caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                res = platform_engine.remove_self_tag(caller_id, body)
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
+            return
+
+        if early_method == "GET" and early_path == "/api/users/tagged-posts":
+            target_uid = parse_query_param(req_str, "targetUserId") or parse_query_param(req_str, "userId")
+            viewer_id = parse_query_param(req_str, "viewerId") or headers.get("x-user-id", "")
+            send_json_response(writer, platform_engine.list_tagged_posts_for_viewer(target_uid, viewer_id))
+            return
+
+        if early_method == "POST" and early_path == "/api/posts/reshare":
+            try:
+                body = await read_json_body(reader, headers)
+                caller_id = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                res = platform_engine.reshare_content(caller_id, body)
+                notif = res.get("notification")
+                if notif and notif.get("recipientUserId") in connected_sockets:
+                    ws_payload = dict(notif)
+                    ws_payload["eventType"] = notif.get("type", "TAG_RESHARE")
+                    asyncio.create_task(connected_sockets[notif["recipientUserId"]].send_text(json.dumps(ws_payload)))
                 send_json_response(writer, res)
             except PlatformEngineError as pe:
                 send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)

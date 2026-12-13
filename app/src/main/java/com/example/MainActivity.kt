@@ -121,6 +121,9 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
     val isViewingCollaborationsHub by viewModel.isViewingCollaborationsHub.collectAsStateWithLifecycle()
     val pendingCreatePrefill by viewModel.pendingCreatePrefill.collectAsStateWithLifecycle()
     val editingPostTarget by viewModel.editingPostTarget.collectAsStateWithLifecycle()
+    val tagActionError by viewModel.tagActionError.collectAsStateWithLifecycle()
+    val reshareTargetPost by viewModel.reshareTargetPost.collectAsStateWithLifecycle()
+    val tagPeopleViewerPost by viewModel.tagPeopleViewerPost.collectAsStateWithLifecycle()
     val isRegisteredNonGuest = !currentUser.isGuest
 
     // Camera Studio (Reels & Stories CameraX Viewfinder)
@@ -240,6 +243,8 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                 isCameraStudioOpen ||
                 activeStoryViewItem != null ||
                 isStoryStudioOpen ||
+                reshareTargetPost != null ||
+                tagPeopleViewerPost != null ||
                 editingPostTarget != null ||
                 isViewingCollaborationsHub ||
                 isCreateNoteDialogOpen ||
@@ -260,6 +265,8 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
             isCameraStudioOpen -> isCameraStudioOpen = false
             activeStoryViewItem != null -> viewModel.closeStoryViewer()
             isStoryStudioOpen -> viewModel.closeStoryStudio()
+            reshareTargetPost != null -> viewModel.closeReshareSheet()
+            tagPeopleViewerPost != null -> viewModel.closeTagPeopleViewer()
             editingPostTarget != null -> viewModel.closeEditPost()
             isViewingCollaborationsHub -> viewModel.closeCollaborationsHub()
             isCreateNoteDialogOpen -> viewModel.closeCreateNoteDialog()
@@ -565,6 +572,18 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                             viewModel.closeNotifications()
                             viewModel.openCollaborationsHub()
                         },
+                        onReshareFromNotif = { postId ->
+                            val found = posts.find { it.id == postId } ?: stories.find { it.id == postId }
+                            if (currentUser.isGuest) {
+                                guestRestrictedActionName = "reshare posts and stories"
+                            } else if (found != null) {
+                                viewModel.closeNotifications()
+                                viewModel.openReshareSheet(found)
+                            }
+                        },
+                        onRemoveTagFromNotif = { postId ->
+                            viewModel.removeMyTag(postId)
+                        },
                         onBack = { viewModel.closeNotifications() },
                         onMarkAsRead = { notifId -> viewModel.markNotificationAsRead(notifId) },
                         onMarkAllAsRead = { viewModel.markAllNotificationsRead() },
@@ -586,6 +605,34 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                         viewModel.openPostDetail(notif.postId)
                                     } else {
                                         viewModel.openCollaborationsHub()
+                                    }
+                                }
+                                notif.type == NotifType.TAG_STORY -> {
+                                    val matchingStory = notif.postId?.let { sid ->
+                                        visibleStories.find { it.id == sid } ?: stories.find { it.id == sid }
+                                    }
+                                    if (matchingStory != null && viewModel.canViewerSeePost(matchingStory)) {
+                                        viewModel.openStoryViewer(matchingStory)
+                                    } else if (notif.postId != null) {
+                                        viewModel.openPostDetail(notif.postId)
+                                    } else if (notif.actorUser != null) {
+                                        viewModel.openCreatorProfile(notif.actorUser.id)
+                                    } else {
+                                        viewModel.selectTab(MainTab.HOME)
+                                    }
+                                }
+                                notif.type == NotifType.TAG_REEL -> {
+                                    if (notif.postId != null) {
+                                        viewModel.openPostDetail(notif.postId)
+                                    } else {
+                                        viewModel.selectTab(MainTab.REELS)
+                                    }
+                                }
+                                notif.type == NotifType.TAG_POST || notif.type == NotifType.TAG_RESHARE -> {
+                                    if (notif.postId != null) {
+                                        viewModel.openPostDetail(notif.postId)
+                                    } else {
+                                        viewModel.selectTab(MainTab.HOME)
                                     }
                                 }
                                 notif.actorUser != null && (notif.type == NotifType.FAN_GAINED || notif.type == NotifType.FRIEND_CONNECTED) -> {
@@ -752,6 +799,9 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                     val authorPosts = remember(posts, collaborations, targetUser.id, currentUser.id) {
                         viewModel.getPostsForProfile(targetUser.id)
                     }
+                    val authorTaggedPosts = remember(posts, stories, targetUser.id, currentUser.id, blockedUserIds, restrictedUserIds) {
+                        viewModel.getTaggedPostsForProfile(targetUser.id)
+                    }
                     val targetUserNote = remember(visibleNotes, targetUser.id) {
                         visibleNotes.firstOrNull { it.authorId == targetUser.id }
                     }
@@ -759,6 +809,17 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                         user = targetUser,
                         isCurrentUser = targetUser.id == currentUser.id,
                         userPosts = authorPosts,
+                        taggedPosts = authorTaggedPosts,
+                        onRemoveMyTag = { contentId -> viewModel.removeMyTag(contentId) },
+                        onResharePost = { post ->
+                            if (currentUser.isGuest) {
+                                guestRestrictedActionName = "reshare posts and stories"
+                            } else {
+                                viewModel.openReshareSheet(post)
+                            }
+                        },
+                        onOpenTaggedPeople = { post -> viewModel.openTagPeopleViewer(post) },
+                        onOpenOriginalPost = { origId -> viewModel.openPostDetail(origId) },
                         savedAccounts = savedAccounts,
                         onSwitchAccount = { userId -> viewModel.switchAccount(userId) },
                         onCreateNewAccount = { name, username, bio, isCreator ->
@@ -940,7 +1001,17 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                 },
                                 onNavigateToCreate = { viewModel.selectTab(MainTab.CREATE) },
                                 onEditPost = { post -> viewModel.openEditPost(post) },
-                                onDeletePost = { postId -> viewModel.deletePost(postId) }
+                                onDeletePost = { postId -> viewModel.deletePost(postId) },
+                                onOpenTaggedPeople = { post -> viewModel.openTagPeopleViewer(post) },
+                                onResharePost = { post ->
+                                    if (currentUser.isGuest) {
+                                        guestRestrictedActionName = "reshare posts and stories"
+                                    } else {
+                                        viewModel.openReshareSheet(post)
+                                    }
+                                },
+                                onRemoveMyTag = { postId -> viewModel.removeMyTag(postId) },
+                                onOpenOriginalPost = { origId -> viewModel.openPostDetail(origId) }
                             )
                         }
 
@@ -1020,7 +1091,35 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                             invitedCollaboratorIds = collabIds
                                         )
                                     }
-                                }
+                                },
+                                tagCandidatesProvider = { q -> viewModel.searchCollaboratorCandidates(q) },
+                                buildMediaTagForUser = { u, idx, fx, fy -> viewModel.buildMediaTagForUser(u, idx, fx, fy) },
+                                onUploadReelWithTags = { caption, videoUri, audio, collabIds, mediaTags ->
+                                    if (currentUser.isGuest) {
+                                        guestRestrictedActionName = "upload and publish Reels"
+                                    } else {
+                                        viewModel.createPost(
+                                            type = PostType.REEL,
+                                            caption = caption,
+                                            hashtags = listOf("#AkashSocial", "#Reels", "#ShortVideo"),
+                                            mentions = emptyList(),
+                                            mediaRes = null,
+                                            durationSeconds = 30,
+                                            mediaUri = videoUri,
+                                            invitedCollaboratorIds = collabIds,
+                                            mediaTags = mediaTags
+                                        )
+                                    }
+                                },
+                                onOpenTaggedPeople = { post -> viewModel.openTagPeopleViewer(post) },
+                                onReshareReel = { post ->
+                                    if (currentUser.isGuest) {
+                                        guestRestrictedActionName = "reshare reels and posts"
+                                    } else {
+                                        viewModel.openReshareSheet(post)
+                                    }
+                                },
+                                onOpenOriginalPost = { origId -> viewModel.openPostDetail(origId) }
                             )
                         }
 
@@ -1071,7 +1170,16 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                 onSearchCreators = { q -> viewModel.getMentionSuggestions(q) },
                                 discoverWebInsight = discoverWebInsight,
                                 onRetryWebInsight = { viewModel.retryDiscoverWebInsight() },
-                                onAskAkashAiWithQuery = { q -> viewModel.openAiWithQuery(q) }
+                                onAskAkashAiWithQuery = { q -> viewModel.openAiWithQuery(q) },
+                                onOpenTaggedPeople = { post -> viewModel.openTagPeopleViewer(post) },
+                                onResharePost = { post ->
+                                    if (currentUser.isGuest) {
+                                        guestRestrictedActionName = "reshare posts and stories"
+                                    } else {
+                                        viewModel.openReshareSheet(post)
+                                    }
+                                },
+                                onOpenOriginalPost = { origId -> viewModel.openPostDetail(origId) }
                             )
                         }
 
@@ -1220,6 +1328,46 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                             collaboratorUserIds = collabIds
                                         )
                                     }
+                                },
+                                tagCandidatesProvider = { q -> viewModel.searchCollaboratorCandidates(q) },
+                                buildMediaTagForUser = { u, idx, fx, fy -> viewModel.buildMediaTagForUser(u, idx, fx, fy) },
+                                onPublishWithTags = { type, caption, tags, mentions, mediaRes, duration, mediaUri, mediaUris, privacy, collabIds, mediaTags ->
+                                    if (currentUser.isGuest) {
+                                        guestRestrictedActionName = "publish posts and content"
+                                    } else {
+                                        viewModel.createPost(
+                                            type = type,
+                                            caption = caption,
+                                            hashtags = tags,
+                                            mentions = mentions,
+                                            mediaRes = mediaRes,
+                                            durationSeconds = duration,
+                                            mediaUri = mediaUri,
+                                            privacy = privacy,
+                                            mediaUris = mediaUris,
+                                            invitedCollaboratorIds = collabIds,
+                                            mediaTags = mediaTags
+                                        )
+                                    }
+                                },
+                                onSaveDraftWithTags = { type, caption, tags, mentions, mediaRes, duration, mediaUri, mediaUris, privacy, collabIds, mediaTags ->
+                                    if (currentUser.isGuest) {
+                                        guestRestrictedActionName = "save post drafts"
+                                    } else {
+                                        viewModel.saveDraft(
+                                            type = type,
+                                            caption = caption,
+                                            hashtags = tags,
+                                            mentions = mentions,
+                                            mediaRes = mediaRes,
+                                            durationSeconds = duration,
+                                            mediaUri = mediaUri,
+                                            privacy = privacy,
+                                            mediaUris = mediaUris,
+                                            collaboratorUserIds = collabIds,
+                                            mediaTags = mediaTags
+                                        )
+                                    }
                                 }
                             )
                         }
@@ -1253,6 +1401,9 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                             val myPosts = remember(posts, collaborations, currentUser.id) {
                                 viewModel.getPostsForProfile(currentUser.id)
                             }
+                            val myTaggedPosts = remember(posts, stories, currentUser.id, blockedUserIds, restrictedUserIds) {
+                                viewModel.getTaggedPostsForProfile(currentUser.id)
+                            }
                             val myNote = remember(visibleNotes, currentUser.id) {
                                 visibleNotes.firstOrNull { it.authorId == currentUser.id }
                             }
@@ -1260,6 +1411,17 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                 user = currentUser,
                                 isCurrentUser = true,
                                 userPosts = myPosts,
+                                taggedPosts = myTaggedPosts,
+                                onRemoveMyTag = { contentId -> viewModel.removeMyTag(contentId) },
+                                onResharePost = { post ->
+                                    if (currentUser.isGuest) {
+                                        guestRestrictedActionName = "reshare posts and stories"
+                                    } else {
+                                        viewModel.openReshareSheet(post)
+                                    }
+                                },
+                                onOpenTaggedPeople = { post -> viewModel.openTagPeopleViewer(post) },
+                                onOpenOriginalPost = { origId -> viewModel.openPostDetail(origId) },
                                 achievements = achievements,
                                 onClaimAchievement = { achId -> viewModel.claimAchievementReward(achId) },
                                 savedAccounts = savedAccounts,
@@ -1371,6 +1533,26 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                         storyMusicTrack = null
                         storyStudioInitialMediaUri = null
                     },
+                    tagCandidatesProvider = { q -> viewModel.searchCollaboratorCandidates(q) },
+                    buildMediaTagForUser = { u, idx, fx, fy -> viewModel.buildMediaTagForUser(u, idx, fx, fy) },
+                    onPublishStoryFull = { caption, mediaUri, mediaRes, duration, audioTrack, audience, overlays, musicVol, origVol, isMuted, collabIds, mediaTags ->
+                        viewModel.createStory(
+                            caption = caption,
+                            mediaUri = mediaUri,
+                            mediaRes = mediaRes,
+                            durationSeconds = duration,
+                            audioTrack = audioTrack,
+                            audience = audience,
+                            textOverlays = overlays,
+                            musicVolume = musicVol,
+                            originalAudioVolume = origVol,
+                            isOriginalMuted = isMuted,
+                            invitedCollaboratorIds = collabIds,
+                            mediaTags = mediaTags
+                        )
+                        storyMusicTrack = null
+                        storyStudioInitialMediaUri = null
+                    },
                     onSaveDraft = { caption, mediaUri, duration, audioTrack ->
                         viewModel.createStory(
                             caption = caption,
@@ -1412,6 +1594,16 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                             viewModel.openCreatorProfile(creatorId)
                         }
                     },
+                    onOpenTaggedPeople = { story -> viewModel.openTagPeopleViewer(story) },
+                    onReshareStory = { story ->
+                        if (currentUser.isGuest) {
+                            guestRestrictedActionName = "reshare stories"
+                        } else {
+                            viewModel.openReshareSheet(story)
+                        }
+                    },
+                    onRemoveMyTag = { storyId -> viewModel.removeMyTag(storyId) },
+                    onOpenOriginalPost = { origId -> viewModel.openPostDetail(origId) },
                     onDismiss = {
                         viewModel.closeStoryViewer()
                     }
@@ -1642,6 +1834,16 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                                         viewModel.deletePost(detailPost.id)
                                         viewModel.closePostDetail()
                                     },
+                                    onOpenTaggedPeople = { viewModel.openTagPeopleViewer(detailPost) },
+                                    onReshareClick = {
+                                        if (currentUser.isGuest) {
+                                            guestRestrictedActionName = "reshare posts and stories"
+                                        } else {
+                                            viewModel.openReshareSheet(detailPost)
+                                        }
+                                    },
+                                    onRemoveMyTag = { viewModel.removeMyTag(detailPost.id) },
+                                    onOpenOriginalPost = { origId -> viewModel.openPostDetail(origId) },
                                     onToggleFan = {
                                         if (currentUser.isGuest) {
                                             guestRestrictedActionName = "become a fan and build friendships"
@@ -1803,7 +2005,9 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
 
             // Edit Post & Collaborators Owner Sheet
             editingPostTarget?.let { targetPost ->
-                val freshPost = posts.find { it.id == targetPost.id } ?: targetPost
+                val freshPost = posts.find { it.id == targetPost.id }
+                    ?: stories.find { it.id == targetPost.id }
+                    ?: targetPost
                 EditPostSheet(
                     post = freshPost,
                     postCollaborations = collaborations.filter { it.contentId == freshPost.id },
@@ -1825,7 +2029,69 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                     onCancelPendingInvite = { collab ->
                         viewModel.cancelCollaborationInvite(collab.id)
                     },
+                    onUpdatePostTags = { newTags ->
+                        viewModel.updatePostTags(freshPost.id, newTags)
+                    },
                     onDismiss = { viewModel.closeEditPost() }
+                )
+            }
+
+            // Tagged People Viewer Sheet (across Feed, Reels, Discover, Story, Profile)
+            tagPeopleViewerPost?.let { target ->
+                val freshTarget = posts.find { it.id == target.id }
+                    ?: stories.find { it.id == target.id }
+                    ?: target
+                TaggedUsersModalSheet(
+                    post = freshTarget,
+                    currentUserId = currentUser.id,
+                    canReshare = !currentUser.isGuest && viewModel.canResharePost(freshTarget).isSuccess,
+                    creatorLookup = { uid -> creators.find { it.id == uid } },
+                    onCreatorClick = { cid ->
+                        viewModel.closeTagPeopleViewer()
+                        viewModel.closeStoryViewer()
+                        if (cid == currentUser.id) {
+                            viewModel.selectTab(MainTab.PROFILE)
+                        } else {
+                            viewModel.openCreatorProfile(cid)
+                        }
+                    },
+                    onReshareClick = { postToReshare ->
+                        viewModel.closeTagPeopleViewer()
+                        if (currentUser.isGuest) {
+                            guestRestrictedActionName = "reshare posts and stories"
+                        } else {
+                            viewModel.openReshareSheet(postToReshare)
+                        }
+                    },
+                    onRemoveMyTag = { contentId ->
+                        viewModel.removeMyTag(contentId)
+                    },
+                    onEditTags = if (freshTarget.authorId == currentUser.id) {
+                        { postToEdit ->
+                            viewModel.closeTagPeopleViewer()
+                            viewModel.openEditPost(postToEdit)
+                        }
+                    } else null,
+                    onDismiss = { viewModel.closeTagPeopleViewer() }
+                )
+            }
+
+            // Global Reshare Action Sheet (Share to Story 24h OR Main Feed)
+            reshareTargetPost?.let { target ->
+                val freshTarget = posts.find { it.id == target.id }
+                    ?: stories.find { it.id == target.id }
+                    ?: target
+                ReshareActionSheet(
+                    sourcePost = freshTarget,
+                    canReshareResult = viewModel.canResharePost(freshTarget),
+                    errorMessage = tagActionError,
+                    onReshareToStory = { quoteCaption, audience ->
+                        viewModel.resharePostToStory(freshTarget.id, quoteCaption, audience)
+                    },
+                    onReshareToFeed = { quoteCaption, privacy ->
+                        viewModel.resharePostToFeed(freshTarget.id, quoteCaption, privacy)
+                    },
+                    onDismiss = { viewModel.closeReshareSheet() }
                 )
             }
 
@@ -1837,6 +2103,19 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
                     text = { Text(collaborationActionError ?: "") },
                     confirmButton = {
                         TextButton(onClick = { viewModel.clearCollaborationError() }) {
+                            Text("OK")
+                        }
+                    }
+                )
+            }
+
+            if (!tagActionError.isNullOrBlank() && reshareTargetPost == null) {
+                AlertDialog(
+                    onDismissRequest = { viewModel.clearTagActionError() },
+                    title = { Text("Tagging & Reshare Notice", fontWeight = FontWeight.Bold) },
+                    text = { Text(tagActionError ?: "") },
+                    confirmButton = {
+                        TextButton(onClick = { viewModel.clearTagActionError() }) {
                             Text("OK")
                         }
                     }

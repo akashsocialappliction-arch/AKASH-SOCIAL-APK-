@@ -53,6 +53,7 @@ import com.example.model.CreatePrefillData
 import com.example.model.CreatorAssistMode
 import com.example.model.CreatorSearchAssistResult
 import com.example.model.ImportedVideoMedia
+import com.example.model.MediaTag
 import com.example.model.PostPrivacy
 import com.example.model.PostType
 import com.example.model.User
@@ -61,9 +62,13 @@ import com.example.ui.components.CollabAttributionBadge
 import com.example.ui.components.CollaboratorPickerSheet
 import com.example.ui.components.DeviceVideoEditorCard
 import com.example.ui.components.HashtagSuggestionsCard
+import com.example.ui.components.MediaTagPinsOverlay
 import com.example.ui.components.MentionSuggestionsCard
 import com.example.ui.components.MiniCreatorAvatar
+import com.example.ui.components.PhotoPinTagEditorDialog
 import com.example.ui.components.SearchGroundingAttributionSection
+import com.example.ui.components.TagPeopleSheet
+import com.example.ui.components.TaggedPeopleIndicatorPill
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.extractActiveHashtagQuery
 import com.example.ui.components.extractActiveMentionQuery
@@ -177,6 +182,26 @@ fun CreatePostScreen(
     onSaveDraftFull: ((
         PostType, String, List<String>, List<String>, Int?, Int, String?, List<String>, PostPrivacy, List<String>
     ) -> Unit)? = null,
+    tagCandidatesProvider: (String) -> List<User> = collaboratorCandidatesProvider,
+    buildMediaTagForUser: (User, Int, Float?, Float?) -> MediaTag = { u, idx, fx, fy ->
+        MediaTag(
+            userId = u.id,
+            username = u.displayUsername,
+            name = u.name,
+            avatarUri = u.avatarUri,
+            isVerified = u.isVerified,
+            hasVipStar = u.vipStarActive,
+            mediaIndex = idx,
+            xFraction = fx,
+            yFraction = fy
+        )
+    },
+    onPublishWithTags: ((
+        PostType, String, List<String>, List<String>, Int?, Int, String?, List<String>, PostPrivacy, List<String>, List<MediaTag>
+    ) -> Unit)? = null,
+    onSaveDraftWithTags: ((
+        PostType, String, List<String>, List<String>, Int?, Int, String?, List<String>, PostPrivacy, List<String>, List<MediaTag>
+    ) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -199,6 +224,11 @@ fun CreatePostScreen(
     var selectedCollaboratorUsers by remember { mutableStateOf<List<User>>(emptyList()) }
     var showCollaboratorPicker by remember { mutableStateOf(false) }
 
+    // Instant People Tagging state (visual photo pins + tag sheet across all media types)
+    var selectedMediaTags by remember { mutableStateOf<List<MediaTag>>(emptyList()) }
+    var showTagPeopleSheet by remember { mutableStateOf(false) }
+    var showPinTagEditor by remember { mutableStateOf(false) }
+
     // Media state across Photo, Multi-Photo Carousel, Video, and Vertical Short formats
     var selectedPhotoUri by remember { mutableStateOf<String?>(null) }
     var selectedCarouselUris by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -215,6 +245,9 @@ fun CreatePostScreen(
             if (prefillData.mediaUris.isNotEmpty()) {
                 selectedCarouselUris = prefillData.mediaUris
                 selectedPhotoUri = prefillData.mediaUris.firstOrNull()
+            }
+            if (prefillData.mediaTags.isNotEmpty()) {
+                selectedMediaTags = prefillData.mediaTags
             }
             onClearPrefill()
         }
@@ -539,10 +572,42 @@ fun CreatePostScreen(
                         if (isPhotoMode) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (selectedCarouselUris.size > 1) {
-                                    CarouselMediaPager(
-                                        mediaUris = selectedCarouselUris,
-                                        height = 220.dp
-                                    )
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        CarouselMediaPager(
+                                            mediaUris = selectedCarouselUris,
+                                            height = 220.dp
+                                        )
+                                        Surface(
+                                            onClick = { showPinTagEditor = true },
+                                            color = Color.Black.copy(alpha = 0.72f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.28f)),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(10.dp)
+                                                .heightIn(min = 36.dp)
+                                                .testTag("create_post_pin_tags_button")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PersonAdd,
+                                                    contentDescription = "Pin tags on photo",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = if (selectedMediaTags.isEmpty()) "Tap to Pin People" else "${selectedMediaTags.size} Tagged • Edit Pins",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                    }
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         items(selectedCarouselUris) { uriStr ->
                                             Box(
@@ -559,9 +624,19 @@ fun CreatePostScreen(
                                                 )
                                                 IconButton(
                                                     onClick = {
+                                                        val removedIdx = selectedCarouselUris.indexOf(uriStr)
                                                         val updated = selectedCarouselUris.filterNot { it == uriStr }
                                                         selectedCarouselUris = updated
                                                         selectedPhotoUri = updated.firstOrNull()
+                                                        if (removedIdx >= 0) {
+                                                            selectedMediaTags = selectedMediaTags.mapNotNull { tag ->
+                                                                when {
+                                                                    tag.mediaIndex == removedIdx -> tag.copy(mediaIndex = 0, xFraction = null, yFraction = null)
+                                                                    tag.mediaIndex > removedIdx -> tag.copy(mediaIndex = tag.mediaIndex - 1)
+                                                                    else -> tag
+                                                                }
+                                                            }
+                                                        }
                                                     },
                                                     modifier = Modifier
                                                         .align(Alignment.TopEnd)
@@ -591,7 +666,9 @@ fun CreatePostScreen(
                                                     model = selectedPhotoUri,
                                                     contentDescription = "Selected photo preview",
                                                     contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clickable { showPinTagEditor = true }
                                                 )
                                             }
                                             attachSampleArtwork -> {
@@ -621,6 +698,49 @@ fun CreatePostScreen(
                                                         text = "Ready to publish",
                                                         fontSize = 11.5.sp,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (selectedPhotoUri != null && selectedMediaTags.isNotEmpty()) {
+                                            MediaTagPinsOverlay(
+                                                mediaTags = selectedMediaTags,
+                                                pageIndex = 0,
+                                                visible = true,
+                                                onCreatorClick = {},
+                                                onRemovePin = { target ->
+                                                    selectedMediaTags = selectedMediaTags.filterNot { it.userId == target.userId }
+                                                }
+                                            )
+                                        }
+                                        if (selectedPhotoUri != null) {
+                                            Surface(
+                                                onClick = { showPinTagEditor = true },
+                                                color = Color.Black.copy(alpha = 0.72f),
+                                                shape = RoundedCornerShape(999.dp),
+                                                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.28f)),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(10.dp)
+                                                    .heightIn(min = 36.dp)
+                                                    .testTag("create_post_pin_tags_button")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.PersonAdd,
+                                                        contentDescription = "Pin tags on photo",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                    Text(
+                                                        text = if (selectedMediaTags.isEmpty()) "Tap to Pin People" else "${selectedMediaTags.size} Tagged • Edit Pins",
+                                                        color = Color.White,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold
                                                     )
                                                 }
                                             }
@@ -1618,6 +1738,128 @@ fun CreatePostScreen(
                     }
                 }
             }
+
+            // 5d. Instant People Tagging Card (Visual Photo Pins + Tag People Sheet)
+            val availablePhotoUris = remember(selectedCarouselUris, selectedPhotoUri) {
+                if (selectedCarouselUris.isNotEmpty()) selectedCarouselUris else listOfNotNull(selectedPhotoUri)
+            }
+            val hasPhotoAttachment = selectedType == PostType.PHOTO && availablePhotoUris.isNotEmpty()
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    0.85.dp,
+                    if (selectedMediaTags.isNotEmpty()) ReachCyanGlow.copy(alpha = 0.65f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("create_post_tag_people_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Tag People",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (hasPhotoAttachment) {
+                                    "Pin friends on photos or tag from the list — instant notification & Profile Tagged tab"
+                                } else {
+                                    "Tag registered creators — they get notified and can reshare immediately"
+                                },
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (hasPhotoAttachment) {
+                            TextButton(
+                                onClick = { showPinTagEditor = true },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("create_post_open_pin_editor_button")
+                            ) {
+                                Icon(Icons.Filled.PinDrop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Pin Photo", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (selectedMediaTags.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(selectedMediaTags, key = { it.userId }) { tag ->
+                                val pinSuffix = if (tag.xFraction != null && tag.yFraction != null) {
+                                    " • Pin P${tag.mediaIndex + 1}"
+                                } else ""
+                                InputChip(
+                                    selected = true,
+                                    onClick = {
+                                        selectedMediaTags = selectedMediaTags.filterNot { it.userId == tag.userId }
+                                    },
+                                    avatar = {
+                                        MiniCreatorAvatar(
+                                            name = tag.name.ifBlank { tag.username },
+                                            avatarUri = tag.avatarUri,
+                                            size = 24.dp
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "@${tag.username.removePrefix("@")}$pinSuffix",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove tag ${tag.username}",
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("create_post_tag_chip_${tag.userId}")
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { showTagPeopleSheet = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("tag_people_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.LocalOffer,
+                            contentDescription = "Tag People",
+                            tint = ReachCyanGlow,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (selectedMediaTags.isEmpty()) {
+                                "Tag People"
+                            } else {
+                                "Tagged People (${selectedMediaTags.size}) • Edit"
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
         }
 
         // 6. Pinned Bottom Action Dock (Minimal-Step One-Tap Publish & Draft)
@@ -1654,6 +1896,7 @@ fun CreatePostScreen(
                                 text = buildString {
                                     append(if (hasMediaReady) "Media attached" else formatMeta.shortLabel)
                                     if (finalTagCount > 0) append(" • $finalTagCount tags")
+                                    if (selectedMediaTags.isNotEmpty()) append(" • ${selectedMediaTags.size} people")
                                     if (finalMentionCount > 0) append(" • $finalMentionCount mentions")
                                 },
                                 fontSize = 11.5.sp,
@@ -1676,7 +1919,7 @@ fun CreatePostScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (onSaveDraft != null || onSaveDraftWithMedia != null || onSaveDraftFull != null) {
+                        if (onSaveDraft != null || onSaveDraftWithMedia != null || onSaveDraftFull != null || onSaveDraftWithTags != null) {
                             OutlinedButton(
                                 onClick = {
                                     val finalCaption = if (captionText.isBlank()) "Untitled Draft" else captionText
@@ -1691,7 +1934,10 @@ fun CreatePostScreen(
                                     val finalMentions = collectFinalMentions()
                                     val collabIds = selectedCollaboratorUsers.map { it.id }
                                     val finalMediaUris = if (selectedCarouselUris.isNotEmpty()) selectedCarouselUris else listOfNotNull(selectedPhotoUri)
-                                    if (onSaveDraftFull != null) {
+                                    val finalPeopleTags = selectedMediaTags
+                                    if (onSaveDraftWithTags != null) {
+                                        onSaveDraftWithTags(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, finalMediaUris, selectedPrivacy, collabIds, finalPeopleTags)
+                                    } else if (onSaveDraftFull != null) {
                                         onSaveDraftFull(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, finalMediaUris, selectedPrivacy, collabIds)
                                     } else if (onSaveDraftWithPrivacy != null) {
                                         onSaveDraftWithPrivacy(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, selectedPrivacy)
@@ -1701,6 +1947,7 @@ fun CreatePostScreen(
                                         onSaveDraft?.invoke(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration)
                                     }
                                     selectedCollaboratorUsers = emptyList()
+                                    selectedMediaTags = emptyList()
                                     selectedCarouselUris = emptyList()
                                 },
                                 shape = RoundedCornerShape(14.dp),
@@ -1738,7 +1985,10 @@ fun CreatePostScreen(
                                 val finalMentions = collectFinalMentions()
                                 val collabIds = selectedCollaboratorUsers.map { it.id }
                                 val finalMediaUris = if (selectedCarouselUris.isNotEmpty()) selectedCarouselUris else listOfNotNull(selectedPhotoUri)
-                                if (onPublishFull != null) {
+                                val finalPeopleTags = selectedMediaTags
+                                if (onPublishWithTags != null) {
+                                    onPublishWithTags(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, finalMediaUris, selectedPrivacy, collabIds, finalPeopleTags)
+                                } else if (onPublishFull != null) {
                                     onPublishFull(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, finalMediaUris, selectedPrivacy, collabIds)
                                 } else if (onPublishWithPrivacy != null) {
                                     onPublishWithPrivacy(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration, selectedPhotoUri, selectedPrivacy)
@@ -1748,6 +1998,7 @@ fun CreatePostScreen(
                                     onPublish(selectedType, finalCaption, finalTags, finalMentions, mediaRes, duration)
                                 }
                                 selectedCollaboratorUsers = emptyList()
+                                selectedMediaTags = emptyList()
                                 selectedCarouselUris = emptyList()
                             },
                             shape = RoundedCornerShape(14.dp),
@@ -1788,6 +2039,49 @@ fun CreatePostScreen(
                 }
             },
             onDismiss = { showCollaboratorPicker = false }
+        )
+    }
+
+    if (showTagPeopleSheet) {
+        val photoUris = if (selectedCarouselUris.isNotEmpty()) selectedCarouselUris else listOfNotNull(selectedPhotoUri)
+        TagPeopleSheet(
+            title = "Tag People",
+            isRegisteredUser = isRegisteredUser,
+            candidatesProvider = tagCandidatesProvider,
+            currentTags = selectedMediaTags,
+            hasPhotoMedia = selectedType == PostType.PHOTO && photoUris.isNotEmpty(),
+            onToggleTag = { creator, idx, fx, fy ->
+                val exists = selectedMediaTags.any { it.userId == creator.id }
+                selectedMediaTags = if (exists) {
+                    selectedMediaTags.filterNot { it.userId == creator.id }
+                } else {
+                    selectedMediaTags + buildMediaTagForUser(creator, idx, fx, fy)
+                }
+            },
+            onRemoveTagUser = { uid ->
+                selectedMediaTags = selectedMediaTags.filterNot { it.userId == uid }
+            },
+            onOpenPinEditor = {
+                showTagPeopleSheet = false
+                showPinTagEditor = true
+            },
+            onDismiss = { showTagPeopleSheet = false }
+        )
+    }
+
+    if (showPinTagEditor) {
+        val photoUris = if (selectedCarouselUris.isNotEmpty()) selectedCarouselUris else listOfNotNull(selectedPhotoUri)
+        PhotoPinTagEditorDialog(
+            mediaUris = photoUris,
+            initialTags = selectedMediaTags,
+            isRegisteredUser = isRegisteredUser,
+            candidatesProvider = tagCandidatesProvider,
+            buildTagForUser = buildMediaTagForUser,
+            onSaveTags = { updatedTags ->
+                selectedMediaTags = updatedTags
+                showPinTagEditor = false
+            },
+            onDismiss = { showPinTagEditor = false }
         )
     }
 

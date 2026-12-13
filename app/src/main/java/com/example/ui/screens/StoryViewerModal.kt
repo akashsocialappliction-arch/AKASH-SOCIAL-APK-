@@ -36,6 +36,8 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.model.*
 import com.example.ui.components.CollaboratorHeaderRow
+import com.example.ui.components.ReshareAttributionCard
+import com.example.ui.components.TaggedPeopleIndicatorPill
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.*
 import kotlin.math.roundToInt
@@ -59,6 +61,10 @@ fun StoryViewerModal(
     onReportStory: (storyId: String, authorId: String) -> Unit,
     onCreatorClick: (creatorId: String) -> Unit,
     onCollaboratorClick: (creatorId: String) -> Unit = onCreatorClick,
+    onOpenTaggedPeople: ((Post) -> Unit)? = null,
+    onReshareStory: ((Post) -> Unit)? = null,
+    onRemoveMyTag: ((String) -> Unit)? = null,
+    onOpenOriginalPost: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     if (stories.isEmpty()) {
@@ -230,6 +236,45 @@ fun StoryViewerModal(
                             }
                         )
                     }
+                }
+            }
+
+            // Reshare attribution & Tagged People pills on Story overlay
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (currentStory.audioTrack != null) 136.dp else 78.dp
+                    ),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                currentStory.reshareAttribution?.let { attr ->
+                    ReshareAttributionCard(
+                        attribution = attr,
+                        onOpenOriginalPost = { origId ->
+                            onDismiss()
+                            onOpenOriginalPost?.invoke(origId)
+                        },
+                        onCreatorClick = { cid ->
+                            onDismiss()
+                            onCreatorClick(cid)
+                        },
+                        darkSurface = true
+                    )
+                }
+                if (currentStory.mediaTags.isNotEmpty() && onOpenTaggedPeople != null) {
+                    TaggedPeopleIndicatorPill(
+                        tagCount = currentStory.mediaTags.size,
+                        pinsVisible = false,
+                        onClick = {
+                            isPaused = true
+                            onOpenTaggedPeople(currentStory)
+                        },
+                        testTagValue = "story_tagged_pill_${currentStory.id}"
+                    )
                 }
             }
 
@@ -688,6 +733,46 @@ fun StoryViewerModal(
                         .navigationBarsPadding(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (onReshareStory != null && currentStory.storyAudience != StoryAudience.PRIVATE) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    isOptionsMenuOpen = false
+                                    onDismiss()
+                                    onReshareStory(currentStory)
+                                }
+                                .padding(12.dp)
+                                .testTag("story_options_reshare_button"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(imageVector = Icons.Filled.Repeat, contentDescription = "Reshare Story", tint = ReachCyanGlow)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text("Reshare Story", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (currentStory.isUserTagged(currentUser.id) && onRemoveMyTag != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    isOptionsMenuOpen = false
+                                    isPaused = false
+                                    onRemoveMyTag(currentStory.id)
+                                }
+                                .padding(12.dp)
+                                .testTag("story_options_remove_tag_button"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(imageVector = Icons.Filled.PersonRemove, contentDescription = "Remove My Tag", tint = MaterialTheme.colorScheme.error)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text("Remove My Tag", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
                     if (!isAuthor) {
                         Row(
                             modifier = Modifier

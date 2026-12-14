@@ -23,6 +23,7 @@ import com.example.model.NotificationPreferences
 import com.example.model.User
 import com.example.model.UserPrivacySettings
 import com.example.ui.theme.*
+import kotlinx.coroutines.launch
 
 /**
  * App Settings dialog supporting Manual Update Check, Community Activity Pop-up controls,
@@ -68,6 +69,8 @@ fun AppSettingsDialog(
     var meteredApiKey by remember { mutableStateOf("") }
     var signalingTestMsg by remember { mutableStateOf<String?>(null) }
     var turnFetchMsg by remember { mutableStateOf<String?>(null) }
+    var isSyncingBackend by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -732,9 +735,24 @@ fun AppSettingsDialog(
                                         sService?.setServerUrl(signalingUrlInput, persist = true)
                                         val updatedUrl = sService?.getServerUrl() ?: signalingUrlInput
                                         signalingUrlInput = updatedUrl
-                                        signalingTestMsg = "✓ Saved & active: $updatedUrl"
+                                        repo.connectSignalingIfSignedIn(forceReconnect = true)
+                                        isSyncingBackend = true
+                                        signalingTestMsg = "Saved URL ($updatedUrl). Syncing account & feed..."
+                                        coroutineScope.launch {
+                                            val syncRes = repo.syncFromBackendAsync()
+                                            isSyncingBackend = false
+                                            signalingTestMsg = if (syncRes.isSuccess) {
+                                                "✓ Connected & synced: $updatedUrl"
+                                            } else {
+                                                "Saved $updatedUrl (sync note: ${syncRes.exceptionOrNull()?.message ?: "offline"})"
+                                            }
+                                        }
                                     },
-                                    modifier = Modifier.weight(1f),
+                                    enabled = !isSyncingBackend,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_save_server_url_button"),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Text("Save URL", fontSize = 11.sp)
@@ -746,11 +764,43 @@ fun AppSettingsDialog(
                                             signalingTestMsg = if (success) "✓ $msg" else "✗ $msg"
                                         }
                                     },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_test_ping_button"),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Text("Test Ping", fontSize = 11.sp)
                                 }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    if (isSyncingBackend) return@OutlinedButton
+                                    isSyncingBackend = true
+                                    repo.connectSignalingIfSignedIn(forceReconnect = true)
+                                    signalingTestMsg = "Syncing posts, stories, chats & notifications..."
+                                    coroutineScope.launch {
+                                        val res = repo.syncFromBackendAsync()
+                                        isSyncingBackend = false
+                                        signalingTestMsg = if (res.isSuccess) {
+                                            "✓ Live feed, profiles & chats synced!"
+                                        } else {
+                                            "✗ Sync failed: ${res.exceptionOrNull()?.message ?: "Server unreachable"}"
+                                        }
+                                    }
+                                },
+                                enabled = !isSyncingBackend,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_sync_backend_button"),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isSyncingBackend) "Syncing..." else "Sync Feed & Chats Now",
+                                    fontSize = 11.sp
+                                )
                             }
 
                             if (signalingTestMsg != null) {

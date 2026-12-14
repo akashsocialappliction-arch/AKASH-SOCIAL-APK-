@@ -53,6 +53,12 @@ class WebSocketSignalingService(
     private var reconnectAttempts = 0
 
     companion object {
+        private const val PREFS_NAME = "webrtc_calling_prefs"
+        private const val KEY_CUSTOM_URL = "custom_signaling_url"
+
+        @Volatile
+        var activeContext: android.content.Context? = null
+
         fun normalizeWebSocketUrl(input: String): String {
             var url = input.trim()
             if (url.isEmpty()) return "ws://10.0.2.2:8080/ws"
@@ -80,18 +86,80 @@ class WebSocketSignalingService(
             }
             return url
         }
+
+        fun getPersistedServerUrl(context: android.content.Context? = activeContext): String? {
+            val ctx = (context ?: activeContext) ?: return null
+            return try {
+                val prefs = ctx.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                prefs.getString(KEY_CUSTOM_URL, null)?.trim()?.takeIf { it.isNotBlank() }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun getEffectiveWebSocketUrl(
+            context: android.content.Context? = activeContext,
+            explicitOverride: String? = null
+        ): String {
+            val raw = explicitOverride?.trim()?.takeIf { it.isNotBlank() }
+                ?: getPersistedServerUrl(context)
+                ?: (try { com.example.BuildConfig.SIGNALING_SERVER_URL } catch (_: Throwable) { null })
+                    ?.trim()?.takeIf { it.isNotBlank() }
+                ?: System.getenv("SIGNALING_SERVER_URL")?.trim()?.takeIf { it.isNotBlank() }
+                ?: "ws://10.0.2.2:8080/ws"
+            return normalizeWebSocketUrl(raw)
+        }
+
+        fun resolveHttpUrl(
+            context: android.content.Context? = activeContext,
+            path: String,
+            explicitOverride: String? = null
+        ): String {
+            val cleanPath = path.trim()
+            if (cleanPath.startsWith("http://", ignoreCase = true) ||
+                cleanPath.startsWith("https://", ignoreCase = true)
+            ) {
+                return cleanPath
+            }
+            val normalizedPath = if (cleanPath.startsWith("/")) cleanPath else "/$cleanPath"
+            val overrideTrimmed = explicitOverride?.trim()?.takeIf { it.isNotBlank() }
+            if (overrideTrimmed != null) {
+                val base = if (overrideTrimmed.startsWith("ws://", ignoreCase = true) ||
+                    overrideTrimmed.startsWith("wss://", ignoreCase = true)
+                ) {
+                    normalizeWebSocketUrl(overrideTrimmed)
+                        .replace(Regex("^wss://", RegexOption.IGNORE_CASE), "https://")
+                        .replace(Regex("^ws://", RegexOption.IGNORE_CASE), "http://")
+                        .removeSuffix("/ws")
+                } else {
+                    overrideTrimmed.trimEnd('/')
+                }
+                return "$base$normalizedPath"
+            }
+            val wsUrl = getEffectiveWebSocketUrl(context)
+            val httpBase = when {
+                wsUrl.startsWith("wss://", ignoreCase = true) ->
+                    "https://" + wsUrl.substring(6)
+                wsUrl.startsWith("ws://", ignoreCase = true) ->
+                    "http://" + wsUrl.substring(5)
+                else -> "http://$wsUrl"
+            }.removeSuffix("/ws").trimEnd('/')
+            return "$httpBase$normalizedPath"
+        }
     }
 
     fun initContext(context: android.content.Context) {
-        appContext = context.applicationContext
+        val appCtx = context.applicationContext ?: context
+        appContext = appCtx
+        activeContext = appCtx
         loadPersistedUrl()
     }
 
     private fun loadPersistedUrl() {
-        val ctx = appContext ?: return
+        val ctx = appContext ?: activeContext ?: return
         try {
-            val prefs = ctx.getSharedPreferences("webrtc_calling_prefs", android.content.Context.MODE_PRIVATE)
-            val savedUrl = prefs.getString("custom_signaling_url", null)
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            val savedUrl = prefs.getString(KEY_CUSTOM_URL, null)
             if (!savedUrl.isNullOrBlank()) {
                 configuredServerUrl = normalizeWebSocketUrl(savedUrl)
             }
@@ -101,21 +169,27 @@ class WebSocketSignalingService(
     fun setServerUrl(url: String, persist: Boolean = true) {
         val cleanUrl = normalizeWebSocketUrl(url)
         configuredServerUrl = cleanUrl
-        if (persist && appContext != null) {
+        val ctx = appContext ?: activeContext
+        if (persist && ctx != null) {
             try {
-                val prefs = appContext!!.getSharedPreferences("webrtc_calling_prefs", android.content.Context.MODE_PRIVATE)
-                prefs.edit().putString("custom_signaling_url", cleanUrl).apply()
+                val prefs = ctx.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                prefs.edit().putString(KEY_CUSTOM_URL, cleanUrl).commit()
             } catch (_: Exception) {}
         }
-        if (_connectionState.value == SignalingConnectionState.CONNECTED ||
-            _connectionState.value == SignalingConnectionState.AUTHENTICATED
-        ) {
+        val uid = currentUserId
+        if (!uid.isNullOrBlank()) {
             disconnect()
-            currentUserId?.let { connect(it, currentAuthToken) }
+            connect(uid, currentAuthToken)
         }
     }
 
-    fun getServerUrl(): String = configuredServerUrl
+    fun getServerUrl(): String {
+        val persisted = getPersistedServerUrl(appContext ?: activeContext)
+        if (!persisted.isNullOrBlank()) {
+            configuredServerUrl = normalizeWebSocketUrl(persisted)
+        }
+        return configuredServerUrl
+    }
 
     fun testConnection(targetUrl: String? = null, onResult: (Boolean, String) -> Unit) {
         val url = normalizeWebSocketUrl(targetUrl ?: configuredServerUrl)
@@ -153,8 +227,9 @@ class WebSocketSignalingService(
         _connectionState.value = SignalingConnectionState.CONNECTING
 
         try {
+            val activeUrl = getServerUrl()
             val request = Request.Builder()
-                .url(configuredServerUrl)
+                .url(activeUrl)
                 .build()
 
             webSocket = client.newWebSocket(request, createWebSocketListener())
@@ -308,63 +383,145 @@ class WebSocketSignalingService(
     private fun handleIncomingMessage(rawText: String) {
         try {
             val json = JSONObject(rawText)
-            val type = json.optString("type", "")
+            val type = json.optString("type", "").trim().uppercase()
 
             when (type) {
-                "login_ack" -> {
+                "LOGIN_ACK", "LOGIN_SUCCESS" -> {
                     _connectionState.value = SignalingConnectionState.AUTHENTICATED
                     _events.tryEmit(SignalingEvent.ConnectionStateChanged(SignalingConnectionState.AUTHENTICATED))
                 }
-                "offer" -> {
+                "OFFER" -> {
                     val callId = json.getString("callId")
                     val callerId = json.getString("callerId")
                     val callerName = json.optString("callerName", "AKASH SOCIAL Creator")
                     val sdp = json.getString("sdp")
                     val callTypeStr = json.optString("callType", "VOICE")
-                    val callType = try { CallType.valueOf(callTypeStr) } catch (_: Exception) { CallType.VOICE }
+                    val callType = try { CallType.valueOf(callTypeStr.uppercase()) } catch (_: Exception) { CallType.VOICE }
 
                     _events.tryEmit(SignalingEvent.IncomingCall(callId, callerId, callerName, callType))
                     _events.tryEmit(SignalingEvent.Offer(callId, callerId, callerName, sdp, callType))
                 }
-                "answer" -> {
+                "ANSWER" -> {
                     val callId = json.getString("callId")
                     val senderId = json.optString("senderId", json.optString("receiverId", ""))
                     val sdp = json.getString("sdp")
                     _events.tryEmit(SignalingEvent.Answer(callId, senderId, sdp))
                 }
-                "candidate" -> {
+                "CANDIDATE", "ICE_CANDIDATE" -> {
                     val callId = json.getString("callId")
                     val senderId = json.optString("senderId", "")
-                    val candObj = json.getJSONObject("candidate")
-                    val sdpMid = candObj.optString("sdpMid", "0")
-                    val sdpMLineIndex = candObj.optInt("sdpMLineIndex", 0)
-                    val candidate = candObj.getString("candidate")
-                    _events.tryEmit(SignalingEvent.IceCandidateReceived(callId, senderId, sdpMid, sdpMLineIndex, candidate))
+                    val candObj = json.optJSONObject("candidate")
+                    val sdpMid = candObj?.optString("sdpMid", "0") ?: json.optString("sdpMid", "0")
+                    val sdpMLineIndex = candObj?.optInt("sdpMLineIndex", 0) ?: json.optInt("sdpMLineIndex", 0)
+                    val candidate = candObj?.optString("candidate", "") ?: json.optString("candidate", "")
+                    if (candidate.isNotBlank()) {
+                        _events.tryEmit(SignalingEvent.IceCandidateReceived(callId, senderId, sdpMid, sdpMLineIndex, candidate))
+                    }
                 }
-                "ringing" -> {
+                "RINGING", "CALL_RINGING" -> {
                     val callId = json.getString("callId")
                     val receiverId = json.optString("receiverId", "")
                     _events.tryEmit(SignalingEvent.Ringing(callId, receiverId))
                 }
-                "busy" -> {
+                "BUSY", "CALL_BUSY" -> {
                     val callId = json.getString("callId")
                     val receiverId = json.optString("receiverId", "")
                     val reason = json.optString("reason", "User is busy on another call")
                     _events.tryEmit(SignalingEvent.CallBusy(callId, receiverId, reason))
                 }
-                "reject" -> {
+                "REJECT", "CALL_REJECT" -> {
                     val callId = json.getString("callId")
                     val senderId = json.optString("senderId", "")
                     val reason = json.optString("reason", "Call declined")
                     _events.tryEmit(SignalingEvent.CallRejected(callId, senderId, reason))
                 }
-                "hangup" -> {
+                "HANGUP", "CALL_HANGUP" -> {
                     val callId = json.getString("callId")
                     val reason = json.optString("reason", "Call ended by peer")
                     _events.tryEmit(SignalingEvent.CallEnded(callId, reason))
                 }
-                "ping" -> {
+                "PING" -> {
                     webSocket?.send(JSONObject().put("type", "pong").toString())
+                }
+                "CHAT_MESSAGE" -> {
+                    val id = json.optString("id", "msg_${System.currentTimeMillis()}")
+                    val senderId = json.optString("senderId", "")
+                    val receiverId = json.optString("receiverId", "")
+                    val senderName = json.optString("senderName", "Creator")
+                    val text = json.optString("text", "")
+                    val mediaUrl = json.optString("mediaUrl", "").ifBlank { null }
+                    val mediaType = json.optString("mediaType", "").ifBlank { null }
+                    val sharedPostId = json.optString("sharedPostId", "").ifBlank { null }
+                    val timestampText = json.optString("timestampText", "Just now")
+                    val timestampMs = json.optLong("timestampMs", System.currentTimeMillis())
+                    if (senderId.isNotBlank()) {
+                        _events.tryEmit(
+                            SignalingEvent.ChatMessageReceived(
+                                id = id,
+                                senderId = senderId,
+                                receiverId = receiverId,
+                                senderName = senderName,
+                                text = text,
+                                mediaUrl = mediaUrl,
+                                mediaType = mediaType,
+                                sharedPostId = sharedPostId,
+                                timestampText = timestampText,
+                                timestampMs = timestampMs
+                            )
+                        )
+                    }
+                }
+                "USER_TYPING" -> {
+                    val senderId = json.optString("senderId", json.optString("userId", ""))
+                    val receiverId = json.optString("receiverId", json.optString("targetId", ""))
+                    val isTyping = json.optBoolean("isTyping", false)
+                    if (senderId.isNotBlank()) {
+                        _events.tryEmit(SignalingEvent.TypingChanged(senderId, receiverId, isTyping))
+                    }
+                }
+                "MESSAGES_SEEN" -> {
+                    val readerId = json.optString("readerId", "")
+                    val arr = json.optJSONArray("messageIds")
+                    val ids = if (arr != null) {
+                        (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }
+                    } else emptyList()
+                    if (readerId.isNotBlank()) {
+                        _events.tryEmit(SignalingEvent.MessagesSeen(readerId, ids))
+                    }
+                }
+                "GROUP_MESSAGE" -> {
+                    val id = json.optString("id", "grp_msg_${System.currentTimeMillis()}")
+                    val groupId = json.optString("groupId", "")
+                    val senderId = json.optString("senderId", "")
+                    val senderName = json.optString("senderName", "Creator")
+                    val text = json.optString("text", "")
+                    val mediaUrl = json.optString("mediaUrl", "").ifBlank { null }
+                    val mediaType = json.optString("mediaType", "").ifBlank { null }
+                    val sharedPostId = json.optString("sharedPostId", "").ifBlank { null }
+                    val timestampText = json.optString("timestampText", "Just now")
+                    val timestampMs = json.optLong("timestampMs", System.currentTimeMillis())
+                    if (groupId.isNotBlank() && senderId.isNotBlank()) {
+                        _events.tryEmit(
+                            SignalingEvent.GroupMessageReceived(
+                                id = id,
+                                groupId = groupId,
+                                senderId = senderId,
+                                senderName = senderName,
+                                text = text,
+                                mediaUrl = mediaUrl,
+                                mediaType = mediaType,
+                                sharedPostId = sharedPostId,
+                                timestampText = timestampText,
+                                timestampMs = timestampMs
+                            )
+                        )
+                    }
+                }
+                else -> {
+                    val evt = json.optString("eventType", "").trim()
+                    if (evt.isNotBlank()) {
+                        _events.tryEmit(SignalingEvent.RealtimeNotification(evt, rawText))
+                    }
                 }
             }
         } catch (e: Exception) {

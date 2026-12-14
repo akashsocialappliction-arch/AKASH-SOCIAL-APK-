@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.User
 import com.example.ui.theme.*
+import kotlinx.coroutines.launch
 
 /**
  * Premium Glassmorphism Login & Registration Screen for AKASH SOCIAL
@@ -44,8 +45,8 @@ import com.example.ui.theme.*
 @Composable
 fun LoginScreen(
     onLoginSuccess: (User) -> Unit,
-    onLoginWithUsernamePassword: (username: String, password: String, rememberMe: Boolean) -> Result<User>,
-    onRegisterWithUsernamePassword: (username: String, password: String, selectedCategories: List<String>) -> Result<User>,
+    onLoginWithUsernamePassword: suspend (username: String, password: String, rememberMe: Boolean) -> Result<User>,
+    onRegisterWithUsernamePassword: suspend (username: String, password: String, selectedCategories: List<String>) -> Result<User>,
     isUsernameAvailable: (username: String) -> Boolean,
     onExploreAsGuest: () -> Unit,
     onContinueWithGoogle: () -> Unit,
@@ -55,6 +56,7 @@ fun LoginScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
 
     // Auth Mode: 0 = Login, 1 = Create New Account
     var authMode by remember { mutableStateOf(0) }
@@ -579,17 +581,24 @@ fun LoginScreen(
                             if (authMode == 0) {
                                 // Log In
                                 isLoading = true
-                                val result = onLoginWithUsernamePassword(user, pass, rememberMe)
-                                isLoading = false
-                                result.fold(
-                                    onSuccess = { loggedInUser ->
-                                        Toast.makeText(context, "Welcome back, ${loggedInUser.name}!", Toast.LENGTH_SHORT).show()
-                                        onLoginSuccess(loggedInUser)
-                                    },
-                                    onFailure = { err ->
-                                        errorMessage = err.message ?: "Authentication failed. Please check credentials."
+                                coroutineScope.launch {
+                                    val result = try {
+                                        onLoginWithUsernamePassword(user, pass, rememberMe)
+                                    } catch (e: Exception) {
+                                        Result.failure(e)
+                                    } finally {
+                                        isLoading = false
                                     }
-                                )
+                                    result.fold(
+                                        onSuccess = { loggedInUser ->
+                                            Toast.makeText(context, "Welcome back, ${loggedInUser.name}!", Toast.LENGTH_SHORT).show()
+                                            onLoginSuccess(loggedInUser)
+                                        },
+                                        onFailure = { err ->
+                                            errorMessage = err.message ?: "Authentication failed. Please check credentials."
+                                        }
+                                    )
+                                }
                             } else {
                                 // Create New Account
                                 if (pass.length < 6) {
@@ -606,17 +615,24 @@ fun LoginScreen(
                                 }
 
                                 isLoading = true
-                                val result = onRegisterWithUsernamePassword(user, pass, listOf(selectedCategory))
-                                isLoading = false
-                                result.fold(
-                                    onSuccess = { createdUser ->
-                                        Toast.makeText(context, "Account created! Welcome, ${createdUser.name}!", Toast.LENGTH_SHORT).show()
-                                        onLoginSuccess(createdUser)
-                                    },
-                                    onFailure = { err ->
-                                        errorMessage = err.message ?: "Registration failed. Try another username."
+                                coroutineScope.launch {
+                                    val result = try {
+                                        onRegisterWithUsernamePassword(user, pass, listOf(selectedCategory))
+                                    } catch (e: Exception) {
+                                        Result.failure(e)
+                                    } finally {
+                                        isLoading = false
                                     }
-                                )
+                                    result.fold(
+                                        onSuccess = { createdUser ->
+                                            Toast.makeText(context, "Account created! Welcome, ${createdUser.name}!", Toast.LENGTH_SHORT).show()
+                                            onLoginSuccess(createdUser)
+                                        },
+                                        onFailure = { err ->
+                                            errorMessage = err.message ?: "Registration failed. Try another username."
+                                        }
+                                    )
+                                }
                             }
                         },
                         enabled = !isLoading,

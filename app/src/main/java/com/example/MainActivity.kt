@@ -288,8 +288,8 @@ fun StarPulseApp(viewModel: StarPulseViewModel = viewModel()) {
         LoginScreen(
             initialUsername = viewModel.getRememberedUsername() ?: "",
             onLoginSuccess = { viewModel.completeOnboarding() },
-            onLoginWithUsernamePassword = { u, p, rem -> viewModel.loginWithUsernameAndPassword(u, p, rem) },
-            onRegisterWithUsernamePassword = { u, p, cats -> viewModel.registerWithUsernameAndPassword(u, p, cats) },
+            onLoginWithUsernamePassword = { u, p, rem -> viewModel.loginWithUsernameAndPasswordAsync(u, p, rem) },
+            onRegisterWithUsernamePassword = { u, p, cats -> viewModel.registerWithUsernameAndPasswordAsync(u, p, cats) },
             isUsernameAvailable = { u -> viewModel.isUsernameAvailable(u) },
             onExploreAsGuest = { viewModel.exploreAsGuest() },
             onContinueWithGoogle = { viewModel.loginWithGoogle("Google Creator", "creator.google@gmail.com") },

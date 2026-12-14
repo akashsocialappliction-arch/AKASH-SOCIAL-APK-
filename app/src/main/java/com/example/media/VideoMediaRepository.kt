@@ -108,15 +108,7 @@ class VideoMediaRepository(private val context: Context? = null) {
         }
 
         fun resolveHttpEndpoint(path: String): String {
-            val rawSignalingUrl = try { BuildConfig.SIGNALING_SERVER_URL } catch (_: Throwable) { null }
-                ?: System.getenv("SIGNALING_SERVER_URL")
-                ?: "ws://10.0.2.2:8080/ws"
-            val signalingUrl = WebSocketSignalingService.normalizeWebSocketUrl(rawSignalingUrl)
-            return if (signalingUrl.startsWith("wss://", ignoreCase = true)) {
-                signalingUrl.replace("wss://", "https://").replace("/ws", path)
-            } else {
-                signalingUrl.replace("ws://", "http://").replace("/ws", path)
-            }
+            return WebSocketSignalingService.resolveHttpUrl(path = path)
         }
     }
 

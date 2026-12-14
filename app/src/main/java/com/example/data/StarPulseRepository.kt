@@ -192,6 +192,14 @@ class StarPulseRepository(contextParam: Context? = null) {
 
     private val _backendSearchCreators = MutableStateFlow<List<User>>(emptyList())
 
+    private val _isBackendSyncing = MutableStateFlow(false)
+    val isBackendSyncing: StateFlow<Boolean> = _isBackendSyncing.asStateFlow()
+
+    private val _lastBackendSyncStatus = MutableStateFlow<String?>(null)
+    val lastBackendSyncStatus: StateFlow<String?> = _lastBackendSyncStatus.asStateFlow()
+
+    private val backendSyncMutex = kotlinx.coroutines.sync.Mutex()
+
     // 2. FICTIONAL INDIAN COMMUNITY CREATORS
     private val _creators = MutableStateFlow<List<User>>(
         listOf(
@@ -718,13 +726,32 @@ class StarPulseRepository(contextParam: Context? = null) {
         }
         recordDailyProgressSnapshot()
         initSignalingListener()
+        if (!isTestEnvironment() && hasCompletedOnboarding() && !_currentUser.value.isGuest) {
+            scope.launch(Dispatchers.IO) {
+                syncFromBackendAsync()
+            }
+        }
+    }
+
+    fun connectSignalingIfSignedIn(forceReconnect: Boolean = false) {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) return
+        val me = _currentUser.value
+        if (me.isGuest || me.id.isBlank()) return
+        try {
+            if (forceReconnect) {
+                signalingService.disconnect()
+            }
+            signalingService.connect(me.id, me.authToken)
+        } catch (_: Exception) {}
     }
 
     private fun initSignalingListener() {
         if (isTestMode) return
         scope.launch {
             try {
-                signalingService.connect(_currentUser.value.id)
+                if (!_currentUser.value.isGuest) {
+                    signalingService.connect(_currentUser.value.id, _currentUser.value.authToken)
+                }
                 signalingService.events.collect { event ->
                     handleSignalingEvent(event)
                 }
@@ -735,8 +762,7 @@ class StarPulseRepository(contextParam: Context? = null) {
     fun handleSignalingEvent(event: com.example.calling.SignalingEvent) {
         when (event) {
             is com.example.calling.SignalingEvent.IncomingCall -> {
-                val caller = _creators.value.find { it.id == event.callerId }
-                    ?: _savedAccounts.value.find { it.id == event.callerId }
+                val caller = getUserById(event.callerId)
                     ?: User(id = event.callerId, name = event.callerName, username = event.callerId, bio = "")
                 _activeCall.value = ActiveCall(
                     id = event.callId,
@@ -814,7 +840,156 @@ class StarPulseRepository(contextParam: Context? = null) {
                     }
                 }
             }
-            is com.example.calling.SignalingEvent.ConnectionStateChanged -> {}
+            is com.example.calling.SignalingEvent.ConnectionStateChanged -> {
+                if (event.state == com.example.calling.SignalingConnectionState.AUTHENTICATED &&
+                    (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) &&
+                    !_currentUser.value.isGuest
+                ) {
+                    scope.launch(Dispatchers.IO) {
+                        syncFromBackendAsync()
+                    }
+                }
+            }
+            is com.example.calling.SignalingEvent.ChatMessageReceived -> {
+                val me = _currentUser.value
+                val partnerId = if (event.senderId == me.id) event.receiverId else event.senderId
+                if (partnerId.isBlank() || isUserBlocked(partnerId)) return
+                val resolvedMediaUrl = event.mediaUrl?.let { raw ->
+                    if (raw.startsWith("/")) getProxyEndpoint(raw) else raw
+                }
+                val incomingMsg = Message(
+                    id = event.id,
+                    senderId = event.senderId,
+                    receiverId = event.receiverId.ifBlank { me.id },
+                    senderName = event.senderName,
+                    text = event.text,
+                    mediaUrl = resolvedMediaUrl,
+                    mediaType = event.mediaType,
+                    sharedPostId = event.sharedPostId,
+                    timestampText = event.timestampText,
+                    timestampMs = event.timestampMs,
+                    status = MessageStatus.DELIVERED
+                )
+                val existingList = _activeChatMessages.value[partnerId] ?: emptyList()
+                if (existingList.none { it.id == incomingMsg.id }) {
+                    val updatedList = (existingList + incomingMsg).sortedBy { it.timestampMs }
+                    _activeChatMessages.update { it + (partnerId to updatedList) }
+                    val partner = getUserById(partnerId) ?: User(
+                        id = partnerId,
+                        name = event.senderName.ifBlank { "Creator" },
+                        username = partnerId,
+                        bio = "Creator on AKASH SOCIAL"
+                    ).also { remoteUser ->
+                        _backendSearchCreators.update { cur -> (listOf(remoteUser) + cur).distinctBy { u -> u.id } }
+                    }
+                    _conversations.update { convList ->
+                        val prev = convList.find { it.partner.id == partnerId }
+                        val unreadInc = if (event.senderId != me.id) (prev?.unreadCount ?: 0) + 1 else (prev?.unreadCount ?: 0)
+                        val newConv = prev?.copy(partner = partner, lastMessage = incomingMsg, unreadCount = unreadInc)
+                            ?: Conversation("conv_$partnerId", partner, incomingMsg, if (event.senderId != me.id) 1 else 0, true)
+                        listOf(newConv) + convList.filter { it.partner.id != partnerId }
+                    }
+                    if (event.senderId != me.id) {
+                        postNotification(
+                            NotificationItem(
+                                id = "notif_ws_msg_${incomingMsg.id}",
+                                type = NotifType.DIRECT_MESSAGE,
+                                title = "New message from ${partner.name}",
+                                description = if (_notificationPreferences.value.showMessagePreviews) {
+                                    if (event.mediaType != null) "Sent a ${event.mediaType}" else event.text
+                                } else "New direct message received",
+                                timestampText = "Just now",
+                                recipientUserId = me.id,
+                                actorUser = partner
+                            )
+                        )
+                    }
+                    saveAllState()
+                }
+            }
+            is com.example.calling.SignalingEvent.TypingChanged -> {
+                if (event.senderId.isNotBlank() && event.senderId != _currentUser.value.id) {
+                    _partnerTypingMap.update { it + (event.senderId to event.isTyping) }
+                }
+            }
+            is com.example.calling.SignalingEvent.MessagesSeen -> {
+                val me = _currentUser.value
+                val targetList = _activeChatMessages.value[event.readerId] ?: return
+                val idSet = event.messageIds.toSet()
+                val updated = targetList.map { msg ->
+                    if (msg.senderId == me.id && (idSet.isEmpty() || msg.id in idSet)) {
+                        msg.copy(status = MessageStatus.READ)
+                    } else msg
+                }
+                _activeChatMessages.update { it + (event.readerId to updated) }
+                saveAllState()
+            }
+            is com.example.calling.SignalingEvent.GroupMessageReceived -> {
+                val resolvedMediaUrl = event.mediaUrl?.let { raw ->
+                    if (raw.startsWith("/")) getProxyEndpoint(raw) else raw
+                }
+                val grpMsg = Message(
+                    id = event.id,
+                    senderId = event.senderId,
+                    receiverId = "",
+                    groupId = event.groupId,
+                    senderName = event.senderName,
+                    text = event.text,
+                    mediaUrl = resolvedMediaUrl,
+                    mediaType = event.mediaType,
+                    sharedPostId = event.sharedPostId,
+                    timestampText = event.timestampText,
+                    timestampMs = event.timestampMs,
+                    status = MessageStatus.DELIVERED
+                )
+                val existing = _groupChatMessages.value[event.groupId] ?: emptyList()
+                if (existing.none { it.id == grpMsg.id }) {
+                    _groupChatMessages.update { it + (event.groupId to (existing + grpMsg).sortedBy { m -> m.timestampMs }) }
+                    _groupChats.update { list ->
+                        list.map { g ->
+                            if (g.id == event.groupId) {
+                                val unreadInc = if (event.senderId != _currentUser.value.id) g.unreadCount + 1 else g.unreadCount
+                                g.copy(lastMessage = grpMsg, unreadCount = unreadInc)
+                            } else g
+                        }
+                    }
+                    saveAllState()
+                }
+            }
+            is com.example.calling.SignalingEvent.RealtimeNotification -> {
+                try {
+                    val obj = JSONObject(event.payloadJson)
+                    val nid = obj.optString("id", "notif_rt_${System.currentTimeMillis()}")
+                    val title = obj.optString("title", "AKASH SOCIAL Update")
+                    val desc = obj.optString("description", "")
+                    val postId = obj.optString("postId", "").ifBlank { null }
+                    val collabId = obj.optString("collaborationId", "").ifBlank { null }
+                    val recUid = obj.optString("recipientUserId", _currentUser.value.id)
+                    val nType = try {
+                        NotifType.valueOf(obj.optString("type", event.eventType).uppercase())
+                    } catch (_: Exception) {
+                        NotifType.SYSTEM_ANNOUNCEMENT
+                    }
+                    postNotification(
+                        NotificationItem(
+                            id = nid,
+                            type = nType,
+                            title = title,
+                            description = desc,
+                            timestampText = obj.optString("timestampText", "Just now"),
+                            postId = postId,
+                            collaborationId = collabId,
+                            isRead = false,
+                            recipientUserId = recUid
+                        )
+                    )
+                    if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+                        scope.launch(Dispatchers.IO) {
+                            syncFromBackendAsync()
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
             is com.example.calling.SignalingEvent.Error -> {}
         }
     }
@@ -1224,7 +1399,7 @@ class StarPulseRepository(contextParam: Context? = null) {
 
     // Fans & Friends System
     fun toggleFan(targetUserId: String) {
-        val target = _creators.value.find { it.id == targetUserId } ?: return
+        val target = allKnownCreators().find { it.id == targetUserId } ?: return
         val wasFan = target.isCurrentUserFan
         val isNowFan = !wasFan
 
@@ -1240,6 +1415,9 @@ class StarPulseRepository(contextParam: Context? = null) {
         )
 
         _creators.update { list ->
+            list.map { if (it.id == targetUserId) updatedTarget else it }
+        }
+        _backendSearchCreators.update { list ->
             list.map { if (it.id == targetUserId) updatedTarget else it }
         }
 
@@ -1283,6 +1461,24 @@ class StarPulseRepository(contextParam: Context? = null) {
             }
         }
         saveAllState()
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            val callerId = current.id
+            val token = current.authToken
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().apply {
+                        put("userId", callerId)
+                        put("targetUserId", targetUserId)
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(getProxyEndpoint("/api/users/fan"))
+                        .addHeader("X-User-Id", callerId)
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    token?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                    httpApiClient.newCall(reqBuilder.build()).execute().close()
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     // Likes & Saves
@@ -2240,20 +2436,11 @@ class StarPulseRepository(contextParam: Context? = null) {
     private val httpApiClient by lazy { OkHttpClient() }
 
     private fun getProxyEndpoint(path: String): String {
-        val override = overrideBaseUrl?.trim()
-        if (!override.isNullOrBlank()) {
-            val cleanBase = override.trimEnd('/')
-            return if (path.startsWith("/")) "$cleanBase$path" else "$cleanBase/$path"
-        }
-        val rawSignalingUrl = try { BuildConfig.SIGNALING_SERVER_URL } catch (_: Throwable) { null }
-            ?: System.getenv("SIGNALING_SERVER_URL")
-            ?: "ws://10.0.2.2:8080/ws"
-        val signalingUrl = com.example.calling.WebSocketSignalingService.normalizeWebSocketUrl(rawSignalingUrl)
-        return if (signalingUrl.startsWith("wss://", ignoreCase = true)) {
-            signalingUrl.replace("wss://", "https://").replace("/ws", path)
-        } else {
-            signalingUrl.replace("ws://", "http://").replace("/ws", path)
-        }
+        return com.example.calling.WebSocketSignalingService.resolveHttpUrl(
+            context = context ?: appContext,
+            path = path,
+            explicitOverride = overrideBaseUrl
+        )
     }
 
     fun getUserById(userId: String): User? {
@@ -2426,8 +2613,7 @@ class StarPulseRepository(contextParam: Context? = null) {
             return Result.failure(IllegalArgumentException("Message content cannot be empty"))
         }
         val me = _currentUser.value
-        val partner = _creators.value.find { it.id == partnerId }
-            ?: _savedAccounts.value.find { it.id == partnerId }
+        val partner = getUserById(partnerId)
             ?: return Result.failure(IllegalArgumentException("Recipient not found"))
 
         if (isUserBlocked(partnerId)) {
@@ -2505,24 +2691,29 @@ class StarPulseRepository(contextParam: Context? = null) {
         saveAllState()
 
         // Sync with backend signaling server in background
-        scope.launch(Dispatchers.IO) {
-            try {
-                val endpoint = getProxyEndpoint("/api/messages/send")
-                val payload = JSONObject().apply {
-                    put("id", myMsg.id)
-                    put("senderId", me.id)
-                    put("receiverId", partnerId)
-                    put("text", myMsg.text)
-                    if (mediaUrl != null) put("mediaUrl", mediaUrl)
-                    if (mediaType != null) put("mediaType", mediaType)
-                    if (sharedPostId != null) put("sharedPostId", sharedPostId)
-                }
-                val req = Request.Builder()
-                    .url(endpoint)
-                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpApiClient.newCall(req).execute().close()
-            } catch (_: Exception) {}
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val uploadedMedia = uploadLocalMediaUriIfNeeded(mediaUrl, mediaType ?: "chat")
+                    val endpoint = getProxyEndpoint("/api/messages/send")
+                    val payload = JSONObject().apply {
+                        put("id", myMsg.id)
+                        put("senderId", me.id)
+                        put("senderName", me.name)
+                        put("receiverId", partnerId)
+                        put("text", myMsg.text)
+                        if (uploadedMedia != null) put("mediaUrl", uploadedMedia)
+                        if (mediaType != null) put("mediaType", mediaType)
+                        if (sharedPostId != null) put("sharedPostId", sharedPostId)
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(endpoint)
+                        .addHeader("X-User-Id", me.id)
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    me.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                    httpApiClient.newCall(reqBuilder.build()).execute().close()
+                } catch (_: Exception) {}
+            }
         }
 
         return Result.success(myMsg)
@@ -2593,8 +2784,7 @@ class StarPulseRepository(contextParam: Context? = null) {
         _activeChatMessages.value.forEach { (partnerId, messages) ->
             val relevantMessages = messages.filter { it.senderId == me.id || it.receiverId == me.id }
             if (relevantMessages.isNotEmpty()) {
-                val partner = _creators.value.find { it.id == partnerId }
-                    ?: _savedAccounts.value.find { it.id == partnerId }
+                val partner = getUserById(partnerId)
                 if (partner != null && partner.id != me.id) {
                     val last = relevantMessages.last()
                     val unread = relevantMessages.count { it.receiverId == me.id && it.status != MessageStatus.READ }
@@ -3684,43 +3874,52 @@ class StarPulseRepository(contextParam: Context? = null) {
         saveAllState()
 
         // Sync to backend profile endpoint in background
-        scope.launch(Dispatchers.IO) {
-            try {
-                val payload = JSONObject().apply {
-                    put("userId", curr.id)
-                    put("name", trimmedName)
-                    put("username", formattedUsername)
-                    put("bio", trimmedBio)
-                    put("avatarUri", finalAvatarUri ?: "")
-                    put("socialLinks", JSONObject().apply {
-                        put("instagram", JSONObject().apply { put("value", finalSocialLinks.instagram.value); put("isPublic", finalSocialLinks.instagram.isPublic) })
-                        put("linkedin", JSONObject().apply { put("value", finalSocialLinks.linkedin.value); put("isPublic", finalSocialLinks.linkedin.isPublic) })
-                        put("google", JSONObject().apply { put("value", finalSocialLinks.google.value); put("isPublic", finalSocialLinks.google.isPublic) })
-                        put("facebook", JSONObject().apply { put("value", finalSocialLinks.facebook.value); put("isPublic", finalSocialLinks.facebook.isPublic) })
-                        put("phoneNumber", JSONObject().apply { put("value", finalSocialLinks.phoneNumber.value); put("isPublic", finalSocialLinks.phoneNumber.isPublic) })
-                    })
-                    if (finalFavSong != null) {
-                        put("favouriteSong", JSONObject().apply {
-                            put("id", finalFavSong.id)
-                            put("title", finalFavSong.title)
-                            put("artist", finalFavSong.artist)
-                            put("durationSeconds", finalFavSong.durationSeconds)
-                            put("category", finalFavSong.category)
-                            put("licenseInfo", finalFavSong.licenseInfo)
-                            if (finalFavSong.spotifyExternalUrl != null) {
-                                put("spotifyExternalUrl", finalFavSong.spotifyExternalUrl)
-                            }
-                        })
-                    } else {
-                        put("favouriteSong", JSONObject.NULL)
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val uploadedAvatar = if (removeAvatar) "" else (uploadLocalMediaUriIfNeeded(finalAvatarUri, "avatar") ?: "")
+                    if (uploadedAvatar.isNotBlank() && uploadedAvatar != finalAvatarUri && _currentUser.value.id == curr.id) {
+                        _currentUser.update { it.copy(avatarUri = uploadedAvatar) }
+                        saveAllState()
                     }
-                }
-                val req = Request.Builder()
-                    .url(getProxyEndpoint("/api/users/profile"))
-                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpApiClient.newCall(req).execute().close()
-            } catch (_: Exception) {}
+                    val payload = JSONObject().apply {
+                        put("userId", curr.id)
+                        put("name", trimmedName)
+                        put("username", formattedUsername)
+                        put("bio", trimmedBio)
+                        put("avatarUrl", uploadedAvatar)
+                        put("avatarUri", uploadedAvatar)
+                        put("socialLinks", JSONObject().apply {
+                            put("instagram", JSONObject().apply { put("value", finalSocialLinks.instagram.value); put("isPublic", finalSocialLinks.instagram.isPublic) })
+                            put("linkedin", JSONObject().apply { put("value", finalSocialLinks.linkedin.value); put("isPublic", finalSocialLinks.linkedin.isPublic) })
+                            put("google", JSONObject().apply { put("value", finalSocialLinks.google.value); put("isPublic", finalSocialLinks.google.isPublic) })
+                            put("facebook", JSONObject().apply { put("value", finalSocialLinks.facebook.value); put("isPublic", finalSocialLinks.facebook.isPublic) })
+                            put("phoneNumber", JSONObject().apply { put("value", finalSocialLinks.phoneNumber.value); put("isPublic", finalSocialLinks.phoneNumber.isPublic) })
+                        })
+                        if (finalFavSong != null) {
+                            put("favouriteSong", JSONObject().apply {
+                                put("id", finalFavSong.id)
+                                put("title", finalFavSong.title)
+                                put("artist", finalFavSong.artist)
+                                put("durationSeconds", finalFavSong.durationSeconds)
+                                put("category", finalFavSong.category)
+                                put("licenseInfo", finalFavSong.licenseInfo)
+                                if (finalFavSong.spotifyExternalUrl != null) {
+                                    put("spotifyExternalUrl", finalFavSong.spotifyExternalUrl)
+                                }
+                            })
+                        } else {
+                            put("favouriteSong", JSONObject.NULL)
+                        }
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(getProxyEndpoint("/api/users/profile"))
+                        .addHeader("X-User-Id", curr.id)
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    curr.authToken?.let { reqBuilder.addHeader("Authorization", "Bearer $it") }
+                    httpApiClient.newCall(reqBuilder.build()).execute().close()
+                } catch (_: Exception) {}
+            }
         }
 
         return Result.success(Unit)
@@ -3971,13 +4170,11 @@ class StarPulseRepository(contextParam: Context? = null) {
         saveAllState()
 
         // Sync report to backend server in background
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val serverUrl = (signalingService as? com.example.calling.WebSocketSignalingService)?.getServerUrl()
-                    ?: "ws://10.0.2.2:8080/ws"
-                val httpUrl = serverUrl.replace("ws://", "http://").replace("wss://", "https://").replace("/ws", "/api/safety/report")
-                val url = java.net.URL(httpUrl)
-                val conn = url.openConnection() as java.net.HttpURLConnection
+        if (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank()) {
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val url = java.net.URL(getProxyEndpoint("/api/safety/report"))
+                    val conn = url.openConnection() as java.net.HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 conn.connectTimeout = 4000
@@ -3998,7 +4195,8 @@ class StarPulseRepository(contextParam: Context? = null) {
                 }
                 conn.responseCode
                 conn.disconnect()
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+            }
         }
 
         return Result.success("Report submitted successfully. Thank you for helping keep AKASH SOCIAL safe and welcoming.")
@@ -4051,13 +4249,10 @@ class StarPulseRepository(contextParam: Context? = null) {
 
         // Sync moderation action to backend using verified Owner Bearer token
         val bearerToken = ownerAuthToken
-        if (!bearerToken.isNullOrBlank() && !isTestEnvironment()) {
+        if (!bearerToken.isNullOrBlank() && (!isTestEnvironment() || !overrideBaseUrl.isNullOrBlank())) {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    val serverUrl = (signalingService as? com.example.calling.WebSocketSignalingService)?.getServerUrl()
-                        ?: "ws://10.0.2.2:8080/ws"
-                    val httpUrl = serverUrl.replace("ws://", "http://").replace("wss://", "https://").replace("/ws", "/api/safety/moderate")
-                    val url = java.net.URL(httpUrl)
+                    val url = java.net.URL(getProxyEndpoint("/api/safety/moderate"))
                     val conn = url.openConnection() as java.net.HttpURLConnection
                     conn.requestMethod = "POST"
                     conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -5702,6 +5897,9 @@ class StarPulseRepository(contextParam: Context? = null) {
             ?.putBoolean("remember_me_enabled", false)
             ?.remove("active_account_id")
             ?.apply()
+        try {
+            signalingService.disconnect()
+        } catch (_: Exception) {}
         saveAllState(isExplicitLogout = true)
     }
 
@@ -6026,6 +6224,936 @@ class StarPulseRepository(contextParam: Context? = null) {
         }
         saveAllState()
         return Result.success(targetUser)
+    }
+
+    suspend fun registerWithUsernameAndPasswordAsync(
+        username: String,
+        password: String,
+        selectedCategories: List<String> = emptyList()
+    ): Result<User> {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) {
+            return registerWithUsernameAndPassword(username, password, selectedCategories)
+        }
+        val cleanUsername = username.trim().removePrefix("@").replace(" ", "_").lowercase()
+        if (cleanUsername.length < 3) {
+            return Result.failure(Exception("Username must be at least 3 characters."))
+        }
+        if (!cleanUsername.matches("^[a-z0-9_]+$".toRegex())) {
+            return Result.failure(Exception("Username can only contain letters, numbers, and underscores."))
+        }
+        if (password.length < 6) {
+            return Result.failure(Exception("Password must be at least 6 characters."))
+        }
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val displayName = cleanUsername.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                val payload = JSONObject().apply {
+                    put("username", cleanUsername)
+                    put("name", displayName)
+                    put("bio", "Creator on AKASH SOCIAL")
+                    put("password", password)
+                    put("selectedCategories", org.json.JSONArray(selectedCategories))
+                }
+                val req = Request.Builder()
+                    .url(getProxyEndpoint("/api/auth/register"))
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpApiClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    val json = try { JSONObject(raw.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful || json.optString("status") == "error") {
+                        val msg = json.optString("message", "Registration failed (HTTP ${resp.code}).")
+                        return@withContext Result.failure(Exception(msg))
+                    }
+                    val token = json.optString("token", "")
+                    val userJson = json.optJSONObject("user") ?: JSONObject()
+                    val parsedUser = parseBackendUser(userJson)?.copy(
+                        authProvider = "password",
+                        authToken = token.ifBlank { null },
+                        selectedCategories = selectedCategories
+                    ) ?: User(
+                        id = userJson.optString("id", "user_${cleanUsername}_${System.currentTimeMillis() % 100000}"),
+                        name = displayName,
+                        username = cleanUsername,
+                        bio = "Creator on AKASH SOCIAL",
+                        isCreator = true,
+                        authProvider = "password",
+                        authToken = token.ifBlank { null },
+                        selectedCategories = selectedCategories
+                    )
+
+                    val hashedPassword = hashPassword(password)
+                    _accountCredentials[cleanUsername] = hashedPassword
+                    val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    try {
+                        val credsJson = prefs?.getString("account_credentials_json", "{}") ?: "{}"
+                        val credsObj = JSONObject(credsJson)
+                        credsObj.put(cleanUsername, hashedPassword)
+                        prefs?.edit()?.putString("account_credentials_json", credsObj.toString())?.commit()
+                    } catch (_: Exception) {}
+
+                    withContext(Dispatchers.Main) {
+                        applyAuthenticatedUserSession(parsedUser, rememberMe = true, cleanUsername = cleanUsername)
+                        context?.let { ctx ->
+                            try {
+                                com.example.credits.UserCreditsManager.getInstance(ctx).initAccountBonus(parsedUser.id, isPremium = parsedUser.vipStarActive)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    connectSignalingIfSignedIn(forceReconnect = true)
+                    syncFromBackendAsync()
+                    Result.success(_currentUser.value)
+                }
+            } catch (e: Exception) {
+                Result.failure(
+                    Exception(
+                        "Unable to reach AKASH SOCIAL server (${getProxyEndpoint("")}). Check internet connectivity or update Server URL in Settings. (${e.localizedMessage ?: "Network error"})"
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun loginWithUsernameAndPasswordAsync(
+        username: String,
+        password: String,
+        rememberMe: Boolean = true
+    ): Result<User> {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) {
+            return loginWithUsernameAndPassword(username, password, rememberMe)
+        }
+        val cleanUsername = username.trim().removePrefix("@").replace(" ", "_").lowercase()
+        if (cleanUsername.isBlank()) {
+            return Result.failure(Exception("Please enter your username."))
+        }
+        if (password.isBlank()) {
+            return Result.failure(Exception("Please enter your password."))
+        }
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val payload = JSONObject().apply {
+                    put("username", cleanUsername)
+                    put("password", password)
+                }
+                val req = Request.Builder()
+                    .url(getProxyEndpoint("/api/auth/login"))
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpApiClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    val json = try { JSONObject(raw.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful || json.optString("status") == "error") {
+                        val msg = json.optString("message", "Invalid username or password.")
+                        return@withContext Result.failure(Exception(msg))
+                    }
+                    val token = json.optString("token", "")
+                    val userJson = json.optJSONObject("user") ?: JSONObject()
+                    val parsedUser = (parseBackendUser(userJson) ?: User(
+                        id = userJson.optString("id", "user_${cleanUsername}_${System.currentTimeMillis() % 10000}"),
+                        name = cleanUsername.replaceFirstChar { it.uppercase() },
+                        username = cleanUsername,
+                        bio = "Creator on AKASH SOCIAL",
+                        isCreator = true
+                    )).copy(
+                        authProvider = "password",
+                        authToken = token.ifBlank { null }
+                    )
+
+                    val hashedPassword = hashPassword(password)
+                    _accountCredentials[cleanUsername] = hashedPassword
+                    val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    try {
+                        val credsJson = prefs?.getString("account_credentials_json", "{}") ?: "{}"
+                        val credsObj = JSONObject(credsJson)
+                        credsObj.put(cleanUsername, hashedPassword)
+                        prefs?.edit()?.putString("account_credentials_json", credsObj.toString())?.commit()
+                    } catch (_: Exception) {}
+
+                    withContext(Dispatchers.Main) {
+                        applyAuthenticatedUserSession(parsedUser, rememberMe = rememberMe, cleanUsername = cleanUsername)
+                    }
+                    connectSignalingIfSignedIn(forceReconnect = true)
+                    syncFromBackendAsync()
+                    Result.success(_currentUser.value)
+                }
+            } catch (e: java.io.IOException) {
+                // Allow previously verified local credential cache if offline on same device
+                val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val credsJson = prefs?.getString("account_credentials_json", "{}") ?: "{}"
+                val credsObj = try { JSONObject(credsJson) } catch (_: Exception) { JSONObject() }
+                val cachedHash = _accountCredentials[cleanUsername]
+                    ?: if (credsObj.has(cleanUsername)) credsObj.getString(cleanUsername) else null
+                if (cachedHash != null && verifyPasswordHash(password, cachedHash)) {
+                    withContext(Dispatchers.Main) {
+                        loginWithUsernameAndPassword(username, password, rememberMe)
+                    }
+                } else {
+                    Result.failure(
+                        Exception(
+                            "Unable to connect to AKASH SOCIAL server (${getProxyEndpoint("")}). Check internet connectivity or Server URL in Settings."
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                Result.failure(Exception(e.localizedMessage ?: "Login failed."))
+            }
+        }
+    }
+
+    private fun applyAuthenticatedUserSession(
+        targetUser: User,
+        rememberMe: Boolean,
+        cleanUsername: String
+    ) {
+        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (rememberMe) {
+            prefs?.edit()
+                ?.putString("remembered_username", cleanUsername)
+                ?.putBoolean("remember_me_enabled", true)
+                ?.apply()
+        } else {
+            prefs?.edit()
+                ?.remove("remembered_username")
+                ?.putBoolean("remember_me_enabled", false)
+                ?.apply()
+        }
+
+        val currentMe = _currentUser.value
+        val currentAccounts = _savedAccounts.value.toMutableList()
+        if (!currentMe.isGuest && currentAccounts.none { it.id == currentMe.id }) {
+            currentAccounts.add(currentMe)
+        }
+        val existingIdx = currentAccounts.indexOfFirst {
+            it.id == targetUser.id || it.username.equals(targetUser.username, ignoreCase = true)
+        }
+        if (existingIdx >= 0) {
+            currentAccounts[existingIdx] = targetUser
+        } else {
+            currentAccounts.add(targetUser)
+        }
+        _savedAccounts.value = currentAccounts
+        _currentUser.value = targetUser
+        _posts.update { list -> list.map { it.copy(isLiked = it.isLikedBy(targetUser.id)) } }
+
+        _creators.update { list ->
+            val updated = list.filter { it.id != targetUser.id }
+            if (updated.none { it.id == currentMe.id } && !currentMe.isGuest && currentMe.id != targetUser.id) {
+                updated + currentMe
+            } else updated
+        }
+        refreshConversationsForCurrentUser()
+        setOnboardingCompleted(true)
+        prefs?.edit()?.putString("active_account_id", targetUser.id)?.apply()
+        context?.let { ctx ->
+            try {
+                com.example.camera.CameraEffectsRepository.getInstance(ctx).onUserChanged(targetUser.id, targetUser.name)
+                com.example.credits.UserCreditsManager.getInstance(ctx).onUserChanged(targetUser.id, targetUser.vipStarActive)
+            } catch (_: Exception) {}
+        }
+        saveAllState()
+    }
+
+    private fun resolveBackendMediaUrl(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        if (trimmed.startsWith("/")) return getProxyEndpoint(trimmed)
+        val idx = trimmed.indexOf("/api/media/")
+        if (idx != -1 && (trimmed.startsWith("http://10.0.2.2") || trimmed.startsWith("http://localhost"))) {
+            return getProxyEndpoint(trimmed.substring(idx))
+        }
+        return trimmed
+    }
+
+    private suspend fun uploadLocalMediaUriIfNeeded(rawUri: String?, kind: String): String? = withContext(Dispatchers.IO) {
+        val clean = rawUri?.trim()?.takeIf { it.isNotBlank() } ?: return@withContext null
+        if (clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("https://", ignoreCase = true) ||
+            clean.startsWith("/")
+        ) {
+            return@withContext resolveBackendMediaUrl(clean)
+        }
+        val ctx = context ?: appContext ?: return@withContext clean
+        if (!clean.startsWith("content://", ignoreCase = true) && !clean.startsWith("file://", ignoreCase = true)) {
+            return@withContext clean
+        }
+        return@withContext try {
+            val uri = Uri.parse(clean)
+            val bytes = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                val f = java.io.File(uri.path!!)
+                if (f.exists() && f.length() > 0L) f.readBytes() else null
+            } else {
+                ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+            if (bytes == null || bytes.isEmpty()) return@withContext clean
+
+            val mime = try { ctx.contentResolver.getType(uri) } catch (_: Exception) { null }
+                ?: if (clean.endsWith(".mp4", ignoreCase = true) || kind.contains("video", ignoreCase = true) || kind.contains("reel", ignoreCase = true)) {
+                    "video/mp4"
+                } else {
+                    "image/jpeg"
+                }
+            val ext = if (mime.startsWith("video/")) "mp4" else "jpg"
+            val fileName = "${kind}_${System.currentTimeMillis()}.$ext"
+            val reqBody = bytes.toRequestBody(mime.toMediaType())
+            val req = Request.Builder()
+                .url(getProxyEndpoint("/api/media/upload"))
+                .addHeader("X-File-Name", fileName)
+                .addHeader("X-User-Id", _currentUser.value.id)
+                .addHeader("X-Media-Kind", kind)
+                .post(reqBody)
+                .build()
+            httpApiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext clean
+                val json = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                val rel = json.optString("mediaUrl", "").trim()
+                if (rel.isNotBlank()) resolveBackendMediaUrl(rel) ?: clean else clean
+            }
+        } catch (_: Exception) {
+            clean
+        }
+    }
+
+    private fun parseBackendUser(o: JSONObject?): User? {
+        if (o == null) return null
+        val uid = o.optString("id", "").trim()
+        val uname = o.optString("username", "").removePrefix("@").trim()
+        val dname = o.optString("name", "").trim().ifBlank { uname }
+        if (uid.isBlank() || uname.isBlank()) return null
+
+        val cats = mutableListOf<String>()
+        val catArr = o.optJSONArray("selectedCategories")
+        if (catArr != null) {
+            for (i in 0 until catArr.length()) {
+                val c = catArr.optString(i, "").trim()
+                if (c.isNotBlank()) cats.add(c)
+            }
+        }
+        val privObj = o.optJSONObject("privacySettings")
+        val priv = if (privObj != null) {
+            UserPrivacySettings(
+                isPrivateAccount = privObj.optBoolean("isPrivateAccount", o.optBoolean("isPrivateAccount", false)),
+                whoCanMessageMe = privObj.optString("whoCanMessageMe", "EVERYONE"),
+                whoCanComment = privObj.optString("whoCanComment", "EVERYONE"),
+                showOnlineStatus = privObj.optBoolean("showOnlineStatus", true),
+                sendReadReceipts = privObj.optBoolean("sendReadReceipts", true),
+                filterSensitiveContent = privObj.optBoolean("filterSensitiveContent", true)
+            )
+        } else {
+            UserPrivacySettings(isPrivateAccount = o.optBoolean("isPrivateAccount", false))
+        }
+        val role = o.optString("role", "USER").uppercase()
+        val isOwnerFlag = o.optBoolean("isOwner", false) || uid == OFFICIAL_OWNER_ID || role == "OWNER"
+        return User(
+            id = uid,
+            name = dname,
+            username = uname,
+            bio = o.optString("bio", ""),
+            avatarUri = resolveBackendMediaUrl(o.optString("avatarUrl", o.optString("avatarUri", ""))),
+            fansCount = o.optInt("fansCount", 0),
+            friendsCount = o.optInt("friendsCount", 0),
+            postsCount = o.optInt("postsCount", 0),
+            videosCount = o.optInt("videosCount", 0),
+            totalReach = o.optLong("totalReach", 0L),
+            streakDays = o.optInt("streakDays", 0),
+            vipStarActive = o.optBoolean("isVip", o.optBoolean("vipStarActive", false)),
+            isCurrentUserFan = o.optBoolean("isCurrentUserFan", false),
+            isFanOfCurrentUser = o.optBoolean("isFanOfCurrentUser", false),
+            isDeveloper = o.optBoolean("isDeveloper", isOwnerFlag),
+            isCreator = o.optBoolean("isCreator", true),
+            isOwner = isOwnerFlag,
+            isVerified = o.optBoolean("isVerified", isOwnerFlag),
+            selectedCategories = cats,
+            privacySettings = priv
+        )
+    }
+
+    private fun parseBackendAudioTrack(ao: JSONObject?): AudioTrack? {
+        if (ao == null) return null
+        val aid = ao.optString("id", "").trim()
+        val title = ao.optString("title", "").trim()
+        if (aid.isBlank() && title.isBlank()) return null
+        return AudioTrack(
+            id = aid.ifBlank { "audio_remote" },
+            title = title.ifBlank { "Creator Audio" },
+            artist = ao.optString("artist", "AKASH SOCIAL Creator"),
+            durationSeconds = ao.optInt("durationSeconds", 30),
+            licenseInfo = ao.optString("licenseInfo", "Royalty-Free Creator License")
+        )
+    }
+
+    private fun parseBackendPost(o: JSONObject?, viewerId: String): Post? {
+        if (o == null) return null
+        val id = o.optString("id", "").trim()
+        val authorId = o.optString("authorId", "").trim()
+        if (id.isBlank() || authorId.isBlank()) return null
+
+        val typeStr = o.optString("type", "PHOTO").uppercase()
+        val pType = try { PostType.valueOf(typeStr) } catch (_: Exception) { PostType.PHOTO }
+
+        val hashtags = mutableListOf<String>()
+        o.optJSONArray("hashtags")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val t = arr.optString(i, "").trim()
+                if (t.isNotBlank()) hashtags.add(t)
+            }
+        }
+        val mentions = mutableListOf<String>()
+        o.optJSONArray("mentions")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val m = arr.optString(i, "").trim()
+                if (m.isNotBlank()) mentions.add(m)
+            }
+        }
+        val mediaUris = mutableListOf<String>()
+        o.optJSONArray("mediaUris")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val resolved = resolveBackendMediaUrl(arr.optString(i, ""))
+                if (!resolved.isNullOrBlank()) mediaUris.add(resolved)
+            }
+        }
+        val singleMedia = resolveBackendMediaUrl(o.optString("mediaUri", "")) ?: mediaUris.firstOrNull()
+        val likedBy = mutableListOf<String>()
+        o.optJSONArray("likedByUserIds")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i, "").trim()
+                if (u.isNotBlank()) likedBy.add(u)
+            }
+        }
+        val collabs = mutableListOf<CollaboratorSummary>()
+        o.optJSONArray("collaborators")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val co = arr.optJSONObject(i) ?: continue
+                val cuid = co.optString("userId", "").trim()
+                if (cuid.isBlank()) continue
+                collabs.add(
+                    CollaboratorSummary(
+                        userId = cuid,
+                        name = co.optString("name", ""),
+                        username = co.optString("username", "").removePrefix("@"),
+                        avatarUri = resolveBackendMediaUrl(co.optString("avatarUri", "")),
+                        avatarRes = if (co.optInt("avatarRes", 0) != 0) co.optInt("avatarRes") else null,
+                        hasVipStar = co.optBoolean("hasVipStar", false),
+                        isVerified = co.optBoolean("isVerified", false)
+                    )
+                )
+            }
+        }
+        val comments = mutableListOf<Comment>()
+        o.optJSONArray("comments")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val co = arr.optJSONObject(i) ?: continue
+                val cid = co.optString("id", "").trim()
+                val ctext = co.optString("text", "")
+                if (cid.isBlank() || ctext.isBlank()) continue
+                comments.add(
+                    Comment(
+                        id = cid,
+                        authorName = co.optString("authorName", co.optString("userName", "Creator")),
+                        authorUsername = co.optString("authorUsername", co.optString("username", "creator")).removePrefix("@"),
+                        authorId = co.optString("authorId", co.optString("userId", "")),
+                        hasVipStar = co.optBoolean("hasVipStar", false),
+                        text = ctext,
+                        timestampText = co.optString("timestampText", "Recently"),
+                        likesCount = co.optInt("likesCount", 0)
+                    )
+                )
+            }
+        }
+        val authorUser = getUserById(authorId)
+        return Post(
+            id = id,
+            authorId = authorId,
+            authorName = o.optString("authorName", "").ifBlank { authorUser?.name ?: "Creator" },
+            authorUsername = o.optString("authorUsername", "").removePrefix("@").ifBlank { authorUser?.displayUsername ?: "creator" },
+            authorAvatarUri = resolveBackendMediaUrl(o.optString("authorAvatarUri", "")) ?: authorUser?.avatarUri,
+            authorAvatarRes = authorUser?.avatarDrawableRes,
+            authorHasVipStar = o.optBoolean("authorHasVipStar", authorUser?.vipStarActive ?: false),
+            authorHasCreatorBadge = o.optBoolean("authorHasCreatorBadge", true),
+            authorHasDeveloperBadge = o.optBoolean("authorHasDeveloperBadge", authorId == OFFICIAL_OWNER_ID),
+            type = pType,
+            caption = o.optString("caption", ""),
+            hashtags = hashtags,
+            mentions = mentions,
+            mediaUri = singleMedia,
+            mediaUris = mediaUris,
+            thumbnailUri = resolveBackendMediaUrl(o.optString("thumbnailUri", "")),
+            videoCropAspect = o.optString("videoCropAspect", "").ifBlank { null },
+            trimStartMs = o.optLong("trimStartMs", 0L),
+            trimEndMs = o.optLong("trimEndMs", 0L),
+            audioTrack = parseBackendAudioTrack(o.optJSONObject("audioTrack")),
+            videoDurationSeconds = o.optInt("videoDurationSeconds", o.optInt("durationSeconds", 0)),
+            reachCount = o.optLong("reachCount", 35L),
+            viewsCount = o.optLong("viewsCount", 45L),
+            likesCount = o.optInt("likesCount", likedBy.size),
+            commentsCount = o.optInt("commentsCount", comments.size),
+            sharesCount = o.optInt("sharesCount", 0),
+            savesCount = o.optInt("savesCount", 0),
+            repostsCount = o.optInt("repostsCount", 0),
+            isLiked = viewerId in likedBy,
+            likedByUserIds = likedBy,
+            privacy = PostPrivacy.fromWire(o.optString("privacy", "PUBLIC")),
+            collaborators = collabs,
+            mediaTags = parseMediaTagsJsonArray(o.optJSONArray("mediaTags")),
+            resharedFromPostId = o.optString("resharedFromPostId", "").ifBlank { null },
+            reshareAttribution = parseReshareAttributionJson(o.optJSONObject("reshareAttribution")),
+            timestampText = o.optString("timestampText", "Recently"),
+            timestampMs = o.optLong("timestampMs", System.currentTimeMillis()),
+            comments = comments
+        )
+    }
+
+    private fun parseBackendStory(o: JSONObject?): Post? {
+        if (o == null) return null
+        val id = o.optString("id", "").trim()
+        val authorId = o.optString("authorId", "").trim()
+        if (id.isBlank() || authorId.isBlank()) return null
+
+        val mediaUris = mutableListOf<String>()
+        o.optJSONArray("mediaUris")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val resolved = resolveBackendMediaUrl(arr.optString(i, ""))
+                if (!resolved.isNullOrBlank()) mediaUris.add(resolved)
+            }
+        }
+        val singleMedia = resolveBackendMediaUrl(o.optString("mediaUri", "")) ?: mediaUris.firstOrNull()
+        val overlays = mutableListOf<StoryTextOverlay>()
+        o.optJSONArray("storyTextOverlays")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val ov = arr.optJSONObject(i) ?: continue
+                overlays.add(
+                    StoryTextOverlay(
+                        id = ov.optString("id", "ov_$i"),
+                        text = ov.optString("text", ""),
+                        colorHex = ov.optString("colorHex", "#FFFFFF"),
+                        fontSizeSp = ov.optDouble("fontSizeSp", 22.0).toFloat(),
+                        styleName = ov.optString("styleName", "Modern"),
+                        alignment = ov.optString("alignment", "CENTER"),
+                        backgroundStyle = ov.optString("backgroundStyle", "NONE"),
+                        xRatio = ov.optDouble("xRatio", 0.5).toFloat(),
+                        yRatio = ov.optDouble("yRatio", 0.5).toFloat()
+                    )
+                )
+            }
+        }
+        val viewers = mutableListOf<StoryViewer>()
+        o.optJSONArray("storyViewers")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val vo = arr.optJSONObject(i) ?: continue
+                val vid = vo.optString("viewerId", "").trim()
+                if (vid.isBlank()) continue
+                viewers.add(
+                    StoryViewer(
+                        viewerId = vid,
+                        viewerName = vo.optString("viewerName", "Creator"),
+                        viewerUsername = vo.optString("viewerUsername", "").removePrefix("@"),
+                        viewerAvatarRes = if (vo.optInt("viewerAvatarRes", 0) != 0) vo.optInt("viewerAvatarRes") else null,
+                        viewedAtMs = vo.optLong("viewedAtMs", 0L)
+                    )
+                )
+            }
+        }
+        val authorUser = getUserById(authorId)
+        val sAud = try { StoryAudience.valueOf(o.optString("storyAudience", "FANS_FRIENDS")) } catch (_: Exception) { StoryAudience.FANS_FRIENDS }
+        return Post(
+            id = id,
+            authorId = authorId,
+            authorName = o.optString("authorName", "").ifBlank { authorUser?.name ?: "Creator" },
+            authorUsername = o.optString("authorUsername", "").removePrefix("@").ifBlank { authorUser?.displayUsername ?: "creator" },
+            authorAvatarUri = resolveBackendMediaUrl(o.optString("authorAvatarUri", "")) ?: authorUser?.avatarUri,
+            authorAvatarRes = if (o.optInt("authorAvatarRes", 0) != 0) o.optInt("authorAvatarRes") else authorUser?.avatarDrawableRes,
+            authorHasVipStar = o.optBoolean("authorHasVipStar", authorUser?.vipStarActive ?: false),
+            type = PostType.STORY,
+            caption = o.optString("caption", ""),
+            mediaUri = singleMedia,
+            mediaUris = mediaUris,
+            mediaRes = if (o.optInt("mediaRes", 0) != 0) o.optInt("mediaRes") else null,
+            audioTrack = parseBackendAudioTrack(o.optJSONObject("audioTrack")),
+            videoDurationSeconds = o.optInt("videoDurationSeconds", o.optInt("durationSeconds", 15)),
+            reachCount = o.optLong("reachCount", 1L),
+            viewsCount = o.optLong("viewsCount", 0L),
+            likesCount = o.optInt("likesCount", 0),
+            commentsCount = o.optInt("commentsCount", 0),
+            sharesCount = o.optInt("sharesCount", 0),
+            savesCount = o.optInt("savesCount", 0),
+            mediaTags = parseMediaTagsJsonArray(o.optJSONArray("mediaTags")),
+            resharedFromPostId = o.optString("resharedFromPostId", "").ifBlank { null },
+            reshareAttribution = parseReshareAttributionJson(o.optJSONObject("reshareAttribution")),
+            timestampText = o.optString("timestampText", "Recently"),
+            timestampMs = o.optLong("timestampMs", System.currentTimeMillis()),
+            storyAudience = sAud,
+            storyTextOverlays = overlays,
+            storyMusicVolume = o.optDouble("storyMusicVolume", 1.0).toFloat(),
+            storyOriginalAudioVolume = o.optDouble("storyOriginalAudioVolume", 1.0).toFloat(),
+            isStoryOriginalMuted = o.optBoolean("isStoryOriginalMuted", false),
+            storyViewers = viewers,
+            storyExpiresAtMs = o.optLong("storyExpiresAtMs", System.currentTimeMillis() + 24 * 3600 * 1000L)
+        )
+    }
+
+    suspend fun syncFromBackendAsync(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) {
+            return@withContext Result.success(Unit)
+        }
+        val me = _currentUser.value
+        if (me.id.isBlank()) return@withContext Result.success(Unit)
+
+        backendSyncMutex.lock()
+        _isBackendSyncing.value = true
+        try {
+            val viewerEnc = java.net.URLEncoder.encode(me.id, "UTF-8")
+            var succeededEndpoints = 0
+
+            fun buildGet(path: String): Request {
+                val b = Request.Builder()
+                    .url(getProxyEndpoint(path))
+                    .addHeader("X-User-Id", me.id)
+                    .get()
+                me.authToken?.let { b.addHeader("Authorization", "Bearer $it") }
+                return b.build()
+            }
+
+            // 1. Users / Creators & Fan/Friend relationship state
+            try {
+                httpApiClient.newCall(buildGet("/api/users/search?q=&viewerId=$viewerEnc")).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        succeededEndpoints++
+                        val json = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                        val arr = json.optJSONArray("users") ?: org.json.JSONArray()
+                        val parsedUsers = (0 until arr.length()).mapNotNull { idx -> parseBackendUser(arr.optJSONObject(idx)) }
+                        if (parsedUsers.isNotEmpty()) {
+                            val byId = parsedUsers.associateBy { it.id }
+                            byId[me.id]?.let { remoteMe ->
+                                _currentUser.update { cur ->
+                                    cur.copy(
+                                        fansCount = maxOf(cur.fansCount, remoteMe.fansCount),
+                                        friendsCount = maxOf(cur.friendsCount, remoteMe.friendsCount),
+                                        avatarUri = remoteMe.avatarUri ?: cur.avatarUri
+                                    )
+                                }
+                            }
+                            _creators.update { list ->
+                                list.map { existing ->
+                                    val r = byId[existing.id]
+                                    if (r != null) {
+                                        existing.copy(
+                                            name = r.name,
+                                            bio = r.bio.ifBlank { existing.bio },
+                                            avatarUri = r.avatarUri ?: existing.avatarUri,
+                                            isCurrentUserFan = r.isCurrentUserFan,
+                                            isFanOfCurrentUser = r.isFanOfCurrentUser,
+                                            fansCount = maxOf(existing.fansCount, r.fansCount),
+                                            friendsCount = maxOf(existing.friendsCount, r.friendsCount),
+                                            privacySettings = r.privacySettings
+                                        )
+                                    } else existing
+                                }
+                            }
+                            val knownSeedIds = _creators.value.map { it.id }.toSet()
+                            val remoteOnly = parsedUsers.filter { it.id != me.id && it.id !in knownSeedIds }
+                            if (remoteOnly.isNotEmpty()) {
+                                _backendSearchCreators.update { existing ->
+                                    val merged = (remoteOnly + existing.filter { u -> remoteOnly.none { r -> r.id == u.id } })
+                                    merged.distinctBy { it.id }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            // 2. Posts & Reels
+            try {
+                httpApiClient.newCall(buildGet("/api/posts?viewerId=$viewerEnc")).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        succeededEndpoints++
+                        val json = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                        val arr = json.optJSONArray("posts") ?: org.json.JSONArray()
+                        val remotePosts = (0 until arr.length()).mapNotNull { idx -> parseBackendPost(arr.optJSONObject(idx), me.id) }
+                        if (remotePosts.isNotEmpty()) {
+                            val remoteMap = remotePosts.associateBy { it.id }
+                            _posts.update { local ->
+                                val preservedLocal = local.filter { it.id !in remoteMap }
+                                val merged = (remotePosts + preservedLocal)
+                                    .distinctBy { it.id }
+                                    .sortedByDescending { it.timestampMs }
+                                merged
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            // 3. Active Stories
+            try {
+                httpApiClient.newCall(buildGet("/api/stories?viewerId=$viewerEnc")).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        succeededEndpoints++
+                        val json = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                        val arr = json.optJSONArray("stories") ?: org.json.JSONArray()
+                        val remoteStories = (0 until arr.length()).mapNotNull { idx -> parseBackendStory(arr.optJSONObject(idx)) }
+                        if (remoteStories.isNotEmpty()) {
+                            val remoteMap = remoteStories.associateBy { it.id }
+                            _stories.update { local ->
+                                (remoteStories + local.filter { it.id !in remoteMap })
+                                    .distinctBy { it.id }
+                                    .sortedByDescending { it.timestampMs }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            // 4. Short Social Notes
+            try {
+                httpApiClient.newCall(buildGet("/api/notes?viewerId=$viewerEnc")).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        succeededEndpoints++
+                        val json = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                        val arr = json.optJSONArray("notes") ?: org.json.JSONArray()
+                        val remoteNotes = (0 until arr.length()).mapNotNull { idx ->
+                            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                            val nid = o.optString("id", "").trim()
+                            val uid = o.optString("authorId", "").trim()
+                            val txt = o.optString("text", "").trim()
+                            if (nid.isBlank() || uid.isBlank() || txt.isBlank()) return@mapNotNull null
+                            val aud = try { NoteAudience.valueOf(o.optString("audience", "FANS_FRIENDS")) } catch (_: Exception) { NoteAudience.FANS_FRIENDS }
+                            SocialNote(
+                                id = nid,
+                                authorId = uid,
+                                authorName = o.optString("authorName", "Creator"),
+                                authorUsername = o.optString("authorUsername", "").removePrefix("@"),
+                                authorAvatarRes = if (o.optInt("authorAvatarRes", 0) != 0) o.optInt("authorAvatarRes") else null,
+                                authorAvatarUri = resolveBackendMediaUrl(o.optString("authorAvatarUri", "")),
+                                authorHasVipStar = o.optBoolean("authorHasVipStar", false),
+                                text = txt,
+                                musicTrack = parseBackendAudioTrack(o.optJSONObject("musicTrack")),
+                                audience = aud,
+                                timestampMs = o.optLong("timestampMs", System.currentTimeMillis()),
+                                timestampText = o.optString("timestampText", "Recently")
+                            )
+                        }
+                        if (remoteNotes.isNotEmpty()) {
+                            val remoteAuthors = remoteNotes.map { it.authorId }.toSet()
+                            _socialNotes.update { local ->
+                                (remoteNotes + local.filter { it.authorId !in remoteAuthors })
+                                    .distinctBy { it.id }
+                                    .sortedByDescending { it.timestampMs }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            // 5. Direct Message Inbox Threads
+            if (!me.isGuest) {
+                try {
+                    httpApiClient.newCall(buildGet("/api/messages/inbox?userId=$viewerEnc")).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            succeededEndpoints++
+                            val json = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                            val threadsArr = json.optJSONArray("threads") ?: org.json.JSONArray()
+                            val discoveredPartners = mutableListOf<User>()
+                            val msgMapUpdates = mutableMapOf<String, List<Message>>()
+                            for (i in 0 until threadsArr.length()) {
+                                val th = threadsArr.optJSONObject(i) ?: continue
+                                val partnerId = th.optString("partnerId", "").trim()
+                                if (partnerId.isBlank() || partnerId == me.id) continue
+                                parseBackendUser(th.optJSONObject("partner"))?.let { discoveredPartners.add(it) }
+                                val mArr = th.optJSONArray("messages") ?: org.json.JSONArray()
+                                val remoteMsgs = (0 until mArr.length()).mapNotNull { j ->
+                                    val mo = mArr.optJSONObject(j) ?: return@mapNotNull null
+                                    val mid = mo.optString("id", "").trim()
+                                    val sid = mo.optString("senderId", "").trim()
+                                    if (mid.isBlank() || sid.isBlank()) return@mapNotNull null
+                                    val st = try { MessageStatus.valueOf(mo.optString("status", "SENT").uppercase()) } catch (_: Exception) { MessageStatus.SENT }
+                                    Message(
+                                        id = mid,
+                                        senderId = sid,
+                                        receiverId = mo.optString("receiverId", ""),
+                                        senderName = mo.optString("senderName", getUserById(sid)?.name ?: "Creator"),
+                                        text = mo.optString("text", ""),
+                                        mediaUrl = resolveBackendMediaUrl(mo.optString("mediaUrl", "")),
+                                        mediaType = mo.optString("mediaType", "").ifBlank { null },
+                                        sharedPostId = mo.optString("sharedPostId", "").ifBlank { null },
+                                        timestampText = mo.optString("timestampText", "Recently"),
+                                        timestampMs = mo.optLong("timestampMs", System.currentTimeMillis()),
+                                        status = st
+                                    )
+                                }
+                                val existingMsgs = _activeChatMessages.value[partnerId] ?: emptyList()
+                                val combined = (existingMsgs + remoteMsgs)
+                                    .distinctBy { it.id }
+                                    .sortedBy { it.timestampMs }
+                                msgMapUpdates[partnerId] = combined
+                            }
+                            if (discoveredPartners.isNotEmpty()) {
+                                val seedIds = _creators.value.map { it.id }.toSet()
+                                val extra = discoveredPartners.filter { it.id !in seedIds }
+                                if (extra.isNotEmpty()) {
+                                    _backendSearchCreators.update { cur -> (extra + cur).distinctBy { it.id } }
+                                }
+                            }
+                            if (msgMapUpdates.isNotEmpty()) {
+                                _activeChatMessages.update { cur -> cur + msgMapUpdates }
+                                refreshConversationsForCurrentUser()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            // 6. Group Chats & Group Messages
+            if (!me.isGuest) {
+                try {
+                    httpApiClient.newCall(buildGet("/api/groups/list?userId=$viewerEnc")).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            succeededEndpoints++
+                            val json = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                            val arr = json.optJSONArray("groups") ?: org.json.JSONArray()
+                            val parsedGroups = mutableListOf<GroupChat>()
+                            for (i in 0 until arr.length()) {
+                                val go = arr.optJSONObject(i) ?: continue
+                                val gid = go.optString("id", "").trim()
+                                val gname = go.optString("name", "").trim()
+                                if (gid.isBlank() || gname.isBlank()) continue
+                                val adminIds = mutableListOf<String>()
+                                go.optJSONArray("adminIds")?.let { aa -> for (k in 0 until aa.length()) adminIds.add(aa.optString(k)) }
+                                val memberIds = mutableListOf<String>()
+                                go.optJSONArray("memberIds")?.let { ma -> for (k in 0 until ma.length()) memberIds.add(ma.optString(k)) }
+                                val lmObj = go.optJSONObject("lastMessage")
+                                val lastMsg = if (lmObj != null) {
+                                    Message(
+                                        id = lmObj.optString("id", "gm_last_$gid"),
+                                        senderId = lmObj.optString("senderId", "system"),
+                                        receiverId = "",
+                                        groupId = gid,
+                                        senderName = lmObj.optString("senderName", "AKASH SOCIAL"),
+                                        text = lmObj.optString("text", ""),
+                                        mediaUrl = resolveBackendMediaUrl(lmObj.optString("mediaUrl", "")),
+                                        mediaType = lmObj.optString("mediaType", "").ifBlank { null },
+                                        sharedPostId = lmObj.optString("sharedPostId", "").ifBlank { null },
+                                        timestampText = lmObj.optString("timestampText", "Recently"),
+                                        timestampMs = lmObj.optLong("timestampMs", System.currentTimeMillis()),
+                                        status = MessageStatus.READ
+                                    )
+                                } else null
+                                parsedGroups.add(
+                                    GroupChat(
+                                        id = gid,
+                                        name = gname,
+                                        description = go.optString("description", ""),
+                                        iconEmoji = go.optString("iconEmoji", "👥"),
+                                        avatarUrl = resolveBackendMediaUrl(go.optString("avatarUrl", "")),
+                                        creatorId = go.optString("creatorId", ""),
+                                        adminIds = adminIds.filter { it.isNotBlank() },
+                                        memberIds = memberIds.filter { it.isNotBlank() },
+                                        lastMessage = lastMsg,
+                                        unreadCount = go.optInt("unreadCount", 0),
+                                        createdAtMs = go.optLong("createdAtMs", System.currentTimeMillis())
+                                    )
+                                )
+                            }
+                            if (parsedGroups.isNotEmpty()) {
+                                val remoteIds = parsedGroups.map { it.id }.toSet()
+                                _groupChats.update { local -> (parsedGroups + local.filter { it.id !in remoteIds }).distinctBy { it.id } }
+                                parsedGroups.forEach { grp ->
+                                    try {
+                                        val gidEnc = java.net.URLEncoder.encode(grp.id, "UTF-8")
+                                        httpApiClient.newCall(buildGet("/api/groups/messages/list?groupId=$gidEnc&userId=$viewerEnc")).execute().use { gmResp ->
+                                            if (gmResp.isSuccessful) {
+                                                val gmJson = JSONObject(gmResp.body?.string().orEmpty().ifBlank { "{}" })
+                                                val gmArr = gmJson.optJSONArray("messages") ?: org.json.JSONArray()
+                                                val gmList = (0 until gmArr.length()).mapNotNull { j ->
+                                                    val mo = gmArr.optJSONObject(j) ?: return@mapNotNull null
+                                                    val mid = mo.optString("id", "").trim()
+                                                    if (mid.isBlank()) return@mapNotNull null
+                                                    Message(
+                                                        id = mid,
+                                                        senderId = mo.optString("senderId", ""),
+                                                        receiverId = "",
+                                                        groupId = grp.id,
+                                                        senderName = mo.optString("senderName", "Member"),
+                                                        text = mo.optString("text", ""),
+                                                        mediaUrl = resolveBackendMediaUrl(mo.optString("mediaUrl", "")),
+                                                        mediaType = mo.optString("mediaType", "").ifBlank { null },
+                                                        sharedPostId = mo.optString("sharedPostId", "").ifBlank { null },
+                                                        timestampText = mo.optString("timestampText", "Recently"),
+                                                        timestampMs = mo.optLong("timestampMs", System.currentTimeMillis()),
+                                                        status = MessageStatus.DELIVERED
+                                                    )
+                                                }
+                                                if (gmList.isNotEmpty()) {
+                                                    val prev = _groupChatMessages.value[grp.id] ?: emptyList()
+                                                    val merged = (prev + gmList).distinctBy { it.id }.sortedBy { it.timestampMs }
+                                                    _groupChatMessages.update { it + (grp.id to merged) }
+                                                }
+                                            }
+                                        }
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            // 7. Collaborations & Notifications
+            try {
+                if (syncCollaborationsFromBackendAsync().isSuccess) {
+                    succeededEndpoints++
+                }
+            } catch (_: Exception) {}
+
+            if (!me.isGuest) {
+                try {
+                    httpApiClient.newCall(buildGet("/api/notifications/list?userId=$viewerEnc")).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            succeededEndpoints++
+                            val json = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                            val arr = json.optJSONArray("notifications") ?: org.json.JSONArray()
+                            val remoteNotifs = (0 until arr.length()).mapNotNull { idx ->
+                                val no = arr.optJSONObject(idx) ?: return@mapNotNull null
+                                val nid = no.optString("id", "").trim()
+                                if (nid.isBlank()) return@mapNotNull null
+                                val nType = try { NotifType.valueOf(no.optString("type", "SYSTEM_ANNOUNCEMENT").uppercase()) } catch (_: Exception) { NotifType.SYSTEM_ANNOUNCEMENT }
+                                val actorId = no.optString("actorUserId", "").trim()
+                                NotificationItem(
+                                    id = nid,
+                                    type = nType,
+                                    title = no.optString("title", "AKASH SOCIAL"),
+                                    description = no.optString("description", ""),
+                                    timestampText = no.optString("timestampText", "Recently"),
+                                    actorUser = if (actorId.isNotBlank()) getUserById(actorId) else null,
+                                    postId = no.optString("postId", "").ifBlank { null },
+                                    collaborationId = no.optString("collaborationId", "").ifBlank { null },
+                                    isRead = no.optBoolean("isRead", false),
+                                    recipientUserId = no.optString("recipientUserId", me.id)
+                                )
+                            }
+                            if (remoteNotifs.isNotEmpty()) {
+                                _notifications.update { local ->
+                                    (remoteNotifs + local).distinctBy { it.id }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            if (succeededEndpoints > 0) {
+                saveAllState()
+                _lastBackendSyncStatus.value = "Synced with server (${getProxyEndpoint("")})"
+                Result.success(Unit)
+            } else {
+                val msg = "Backend unreachable at ${getProxyEndpoint("")}"
+                _lastBackendSyncStatus.value = msg
+                Result.failure(IllegalStateException(msg))
+            }
+        } finally {
+            _isBackendSyncing.value = false
+            backendSyncMutex.unlock()
+        }
     }
 
     fun requestPasswordRecovery(username: String): Result<String> {
@@ -6665,12 +7793,10 @@ class StarPulseRepository(contextParam: Context? = null) {
     }
 
     private fun syncBlockActionToBackend(targetId: String, action: String) {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) return
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val serverUrl = (signalingService as? com.example.calling.WebSocketSignalingService)?.getServerUrl()
-                    ?: "ws://10.0.2.2:8080/ws"
-                val httpUrl = serverUrl.replace("ws://", "http://").replace("wss://", "https://").replace("/ws", "/api/safety/block")
-                val url = java.net.URL(httpUrl)
+                val url = java.net.URL(getProxyEndpoint("/api/safety/block"))
                 val conn = url.openConnection() as java.net.HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -6692,12 +7818,10 @@ class StarPulseRepository(contextParam: Context? = null) {
     }
 
     private fun syncPrivacyToBackend(settings: UserPrivacySettings) {
+        if (isTestEnvironment() && overrideBaseUrl.isNullOrBlank()) return
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val serverUrl = (signalingService as? com.example.calling.WebSocketSignalingService)?.getServerUrl()
-                    ?: "ws://10.0.2.2:8080/ws"
-                val httpUrl = serverUrl.replace("ws://", "http://").replace("wss://", "https://").replace("/ws", "/api/safety/privacy")
-                val url = java.net.URL(httpUrl)
+                val url = java.net.URL(getProxyEndpoint("/api/safety/privacy"))
                 val conn = url.openConnection() as java.net.HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -6866,23 +7990,53 @@ class StarPulseRepository(contextParam: Context? = null) {
         val me = _currentUser.value
         scope.launch(Dispatchers.IO) {
             try {
+                val uploadedPrimary = uploadLocalMediaUriIfNeeded(
+                    post.mediaUri ?: post.effectiveMediaUris.firstOrNull(),
+                    post.type.name.lowercase()
+                )
+                val uploadedList = post.effectiveMediaUris.mapNotNull { u ->
+                    uploadLocalMediaUriIfNeeded(u, post.type.name.lowercase())
+                }
+                val uploadedThumb = uploadLocalMediaUriIfNeeded(post.thumbnailUri, "thumbnail")
+
+                if ((uploadedPrimary != null && uploadedPrimary != post.mediaUri) ||
+                    (uploadedList.isNotEmpty() && uploadedList != post.mediaUris)
+                ) {
+                    _posts.update { list ->
+                        list.map { p ->
+                            if (p.id == post.id) {
+                                p.copy(
+                                    mediaUri = uploadedPrimary ?: p.mediaUri,
+                                    mediaUris = if (uploadedList.isNotEmpty()) uploadedList else p.mediaUris,
+                                    thumbnailUri = uploadedThumb ?: p.thumbnailUri
+                                )
+                            } else p
+                        }
+                    }
+                    saveAllState()
+                }
+
                 val payload = JSONObject().apply {
                     put("id", post.id)
                     put("authorId", post.authorId)
                     put("authorName", post.authorName)
                     put("authorUsername", post.authorUsername)
+                    put("authorAvatarUri", post.authorAvatarUri ?: "")
+                    put("authorHasVipStar", post.authorHasVipStar)
+                    put("authorHasCreatorBadge", post.authorHasCreatorBadge)
+                    put("authorHasDeveloperBadge", post.authorHasDeveloperBadge)
                     put("type", post.type.name)
                     put("caption", post.caption)
                     put("hashtags", org.json.JSONArray(post.hashtags))
                     put("mentions", org.json.JSONArray(post.mentions))
-                    put("mediaUri", post.mediaUri ?: post.effectiveMediaUris.firstOrNull() ?: "")
-                    put("mediaUris", org.json.JSONArray(post.effectiveMediaUris))
+                    put("mediaUri", uploadedPrimary ?: "")
+                    put("mediaUris", org.json.JSONArray(uploadedList))
                     put("collaborators", collaboratorsToJsonArray(post.collaborators))
                     put("mediaTags", mediaTagsToJsonArray(post.mediaTags))
                     post.resharedFromPostId?.let { put("resharedFromPostId", it) }
                     reshareAttributionToJson(post.reshareAttribution)?.let { put("reshareAttribution", it) }
                     put("likedByUserIds", org.json.JSONArray(post.likedByUserIds))
-                    put("thumbnailUri", post.thumbnailUri ?: "")
+                    put("thumbnailUri", uploadedThumb ?: "")
                     put("videoDurationSeconds", post.videoDurationSeconds)
                     put("videoCropAspect", post.videoCropAspect ?: "")
                     put("trimStartMs", post.trimStartMs)
@@ -7278,6 +8432,13 @@ class StarPulseRepository(contextParam: Context? = null) {
         val me = _currentUser.value
         scope.launch(Dispatchers.IO) {
             try {
+                val uploadedPrimary = uploadLocalMediaUriIfNeeded(
+                    story.mediaUri ?: story.effectiveMediaUris.firstOrNull(),
+                    "story"
+                )
+                val uploadedList = story.effectiveMediaUris.mapNotNull { u ->
+                    uploadLocalMediaUriIfNeeded(u, "story")
+                }
                 val payload = JSONObject().apply {
                     put("id", story.id)
                     put("authorId", story.authorId)
@@ -7287,13 +8448,14 @@ class StarPulseRepository(contextParam: Context? = null) {
                     put("authorAvatarUri", story.authorAvatarUri ?: "")
                     put("authorHasVipStar", story.authorHasVipStar)
                     put("caption", story.caption)
-                    put("mediaUri", story.mediaUri ?: story.effectiveMediaUris.firstOrNull() ?: "")
-                    put("mediaUris", org.json.JSONArray(story.effectiveMediaUris))
+                    put("mediaUri", uploadedPrimary ?: "")
+                    put("mediaUris", org.json.JSONArray(uploadedList))
                     put("collaborators", collaboratorsToJsonArray(story.collaborators))
                     put("mediaTags", mediaTagsToJsonArray(story.mediaTags))
                     story.resharedFromPostId?.let { put("resharedFromPostId", it) }
                     reshareAttributionToJson(story.reshareAttribution)?.let { put("reshareAttribution", it) }
                     put("mediaRes", story.mediaRes ?: JSONObject.NULL)
+                    put("videoDurationSeconds", story.videoDurationSeconds)
                     put("durationSeconds", story.videoDurationSeconds)
                     put("storyAudience", story.storyAudience.name)
                     put("storyMusicVolume", story.storyMusicVolume.toDouble())

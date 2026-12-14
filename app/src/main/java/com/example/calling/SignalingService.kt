@@ -72,6 +72,48 @@ sealed class SignalingEvent {
     data class Error(
         val message: String
     ) : SignalingEvent()
+
+    data class ChatMessageReceived(
+        val id: String,
+        val senderId: String,
+        val receiverId: String,
+        val senderName: String,
+        val text: String,
+        val mediaUrl: String?,
+        val mediaType: String?,
+        val sharedPostId: String?,
+        val timestampText: String,
+        val timestampMs: Long
+    ) : SignalingEvent()
+
+    data class TypingChanged(
+        val senderId: String,
+        val receiverId: String,
+        val isTyping: Boolean
+    ) : SignalingEvent()
+
+    data class MessagesSeen(
+        val readerId: String,
+        val messageIds: List<String>
+    ) : SignalingEvent()
+
+    data class GroupMessageReceived(
+        val id: String,
+        val groupId: String,
+        val senderId: String,
+        val senderName: String,
+        val text: String,
+        val mediaUrl: String?,
+        val mediaType: String?,
+        val sharedPostId: String?,
+        val timestampText: String,
+        val timestampMs: Long
+    ) : SignalingEvent()
+
+    data class RealtimeNotification(
+        val eventType: String,
+        val payloadJson: String
+    ) : SignalingEvent()
 }
 
 /**

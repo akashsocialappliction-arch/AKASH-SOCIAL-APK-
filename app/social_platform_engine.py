@@ -641,6 +641,109 @@ class SocialPlatformEngine:
             self._save_json(self.privacy_file, privacy_db)
             return {"status": "ok", "userId": user_id, "closeFriendsIds": clean_ids}
 
+    def toggle_fan(self, caller_id, body):
+        with self._lock:
+            users = self.get_users_raw()
+            caller = self._require_registered_non_guest(
+                caller_id, users=users, err_msg="Sign in with a creator account to become a fan."
+            )
+            target_id = str(body.get("targetUserId") or body.get("creatorId") or "").strip()
+            if not target_id:
+                raise PlatformEngineError("targetUserId is required.", status=400, code="MISSING_TARGET_ID")
+            if target_id == caller_id:
+                raise PlatformEngineError("You cannot become a fan of your own account.", status=400, code="SELF_FAN")
+            target = next((u for u in users if u.get("id") == target_id), None)
+            if not target:
+                raise PlatformEngineError("Creator account not found.", status=404, code="USER_NOT_FOUND")
+
+            blocks_db = self._load_json(self.blocks_file, {})
+            privacy_db = self._load_json(self.privacy_file, {})
+            if self._is_blocked_or_restricted_between(caller_id, target_id, blocks_db=blocks_db, privacy_db=privacy_db):
+                raise PlatformEngineError("Action unavailable due to account block or restriction.", status=403, code="BLOCKED_USER")
+
+            caller_following = list(caller.get("followingIds") or [])
+            target_fans = list(target.get("fanIds") or [])
+            caller_friends = list(caller.get("friendIds") or [])
+            target_friends = list(target.get("friendIds") or [])
+            caller_fans = list(caller.get("fanIds") or [])
+            target_following = list(target.get("followingIds") or [])
+
+            currently_fan = (target_id in caller_following) or (caller_id in target_fans)
+            action = str(body.get("action") or "").strip().upper()
+            if action == "FOLLOW" or action == "FAN":
+                desired_fan = True
+            elif action == "UNFOLLOW" or action == "UNFAN":
+                desired_fan = False
+            else:
+                desired_fan = not currently_fan
+
+            if desired_fan:
+                if target_id not in caller_following:
+                    caller_following.append(target_id)
+                if caller_id not in target_fans:
+                    target_fans.append(caller_id)
+                if not currently_fan:
+                    target["fansCount"] = max(len(target_fans), int(target.get("fansCount") or 0) + 1)
+            else:
+                caller_following = [x for x in caller_following if x != target_id]
+                target_fans = [x for x in target_fans if x != caller_id]
+                if currently_fan:
+                    target["fansCount"] = max(0, int(target.get("fansCount") or 0) - 1)
+
+            caller["followingIds"] = caller_following
+            target["fanIds"] = target_fans
+
+            # Mutual friendship when both creators are fans of each other (or already mutual friends)
+            target_follows_caller = (caller_id in target_following) or (target_id in caller_fans)
+            is_mutual = bool(desired_fan and target_follows_caller)
+            if is_mutual:
+                if target_id not in caller_friends:
+                    caller_friends.append(target_id)
+                if caller_id not in target_friends:
+                    target_friends.append(caller_id)
+            else:
+                caller_friends = [x for x in caller_friends if x != target_id]
+                target_friends = [x for x in target_friends if x != caller_id]
+
+            caller["friendIds"] = caller_friends
+            target["friendIds"] = target_friends
+            caller["friendsCount"] = len(caller_friends)
+            target["friendsCount"] = len(target_friends)
+
+            self._save_json(self.users_file, users)
+
+            notif = None
+            if desired_fan and not currently_fan:
+                caller_name = caller.get("name") or f"@{caller.get('username', caller_id)}"
+                notif_type = "FRIEND_CONNECTED" if is_mutual else "FAN_GAINED"
+                notif_title = "New Mutual Friend" if is_mutual else "New Fan"
+                notif_desc = (
+                    f"{caller_name} became your fan — you are now mutual Friends!"
+                    if is_mutual
+                    else f"{caller_name} started following you as a Fan."
+                )
+                notif = self.push_notification(
+                    recipient_user_id=target_id,
+                    title=notif_title,
+                    description=notif_desc,
+                    notif_type=notif_type,
+                    target_id=caller_id,
+                    extra={
+                        "actorId": caller_id,
+                        "actorName": caller_name,
+                        "actorUsername": str(caller.get("username") or "").lstrip("@"),
+                    },
+                )
+
+            return {
+                "status": "ok",
+                "isFan": desired_fan,
+                "isFriend": is_mutual,
+                "targetUser": self.sanitize_user(target),
+                "callerUser": self.sanitize_user(caller),
+                "notification": notif,
+            }
+
     # ----------------- POST PRIVACY, VISIBILITY & COLLABORATIONS -----------------
 
     def normalize_post_privacy(self, raw_privacy):

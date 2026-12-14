@@ -54,6 +54,9 @@ class StarPulseViewModel(
     private val _isProfileLoading = MutableStateFlow(false)
     val isProfileLoading: StateFlow<Boolean> = _isProfileLoading.asStateFlow()
 
+    val isBackendSyncing: StateFlow<Boolean> = repository.isBackendSyncing
+    val lastBackendSyncStatus: StateFlow<String?> = repository.lastBackendSyncStatus
+
     // Multiple Accounts Management on this device
     val savedAccounts: StateFlow<List<User>> = repository.savedAccounts
 
@@ -1488,20 +1491,42 @@ class StarPulseViewModel(
         }
     }
 
-    // --- Shimmer Refresh Triggers ---
+    // --- Shimmer Refresh & Multi-Device Sync Triggers ---
     fun refreshFeed() {
         viewModelScope.launch {
             _isFeedLoading.value = true
-            delay(750)
-            _isFeedLoading.value = false
+            try {
+                repository.connectSignalingIfSignedIn(forceReconnect = false)
+                repository.syncFromBackendAsync()
+            } finally {
+                _isFeedLoading.value = false
+            }
+        }
+    }
+
+    fun syncBackendNow(onComplete: ((Result<Unit>) -> Unit)? = null) {
+        viewModelScope.launch {
+            val result = repository.syncFromBackendAsync()
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun reconnectSignalingAndSync(onComplete: ((Result<Unit>) -> Unit)? = null) {
+        viewModelScope.launch {
+            repository.connectSignalingIfSignedIn(forceReconnect = true)
+            val result = repository.syncFromBackendAsync()
+            onComplete?.invoke(result)
         }
     }
 
     fun refreshProfile() {
         viewModelScope.launch {
             _isProfileLoading.value = true
-            delay(600)
-            _isProfileLoading.value = false
+            try {
+                repository.syncFromBackendAsync()
+            } finally {
+                _isProfileLoading.value = false
+            }
         }
     }
 
@@ -1551,12 +1576,39 @@ class StarPulseViewModel(
         return result
     }
 
+    suspend fun loginWithUsernameAndPasswordAsync(
+        username: String,
+        password: String,
+        rememberMe: Boolean = true
+    ): Result<User> {
+        val result = repository.loginWithUsernameAndPasswordAsync(username, password, rememberMe)
+        if (result.isSuccess) {
+            _isOnboardingActive.value = false
+        }
+        return result
+    }
+
     fun registerWithUsernameAndPassword(
         username: String,
         password: String,
         selectedCategories: List<String> = emptyList()
     ): Result<User> {
         val result = repository.registerWithUsernameAndPassword(username, password, selectedCategories)
+        if (result.isSuccess) {
+            _isOnboardingActive.value = false
+            if (!repository.hasCompletedTour() && !repository.isTourPermanentlyDismissed()) {
+                _isFirstTimeTourVisible.value = true
+            }
+        }
+        return result
+    }
+
+    suspend fun registerWithUsernameAndPasswordAsync(
+        username: String,
+        password: String,
+        selectedCategories: List<String> = emptyList()
+    ): Result<User> {
+        val result = repository.registerWithUsernameAndPasswordAsync(username, password, selectedCategories)
         if (result.isSuccess) {
             _isOnboardingActive.value = false
             if (!repository.hasCompletedTour() && !repository.isTourPermanentlyDismissed()) {

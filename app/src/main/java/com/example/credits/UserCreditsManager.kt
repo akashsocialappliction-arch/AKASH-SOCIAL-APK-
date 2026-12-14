@@ -247,16 +247,8 @@ class UserCreditsManager(private val context: Context?) {
     )
     val creditSummary: StateFlow<CreditSummary> = _creditSummary.asStateFlow()
 
-    private fun getProxyEndpoint(path: String): String {
-        val rawSignalingUrl = try { BuildConfig.SIGNALING_SERVER_URL } catch (_: Throwable) { null }
-            ?: System.getenv("SIGNALING_SERVER_URL")
-            ?: "ws://10.0.2.2:8080/ws"
-        val signalingUrl = WebSocketSignalingService.normalizeWebSocketUrl(rawSignalingUrl)
-        return if (signalingUrl.startsWith("wss://", ignoreCase = true)) {
-            signalingUrl.replace("wss://", "https://").replace("/ws", path)
-        } else {
-            signalingUrl.replace("ws://", "http://").replace("/ws", path)
-        }
+    internal fun getProxyEndpoint(path: String): String {
+        return WebSocketSignalingService.resolveHttpUrl(context = context, path = path)
     }
 
     fun onUserChanged(userId: String, isPremium: Boolean) {

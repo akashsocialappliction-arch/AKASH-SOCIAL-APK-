@@ -16,9 +16,10 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timezone, timedelta
 
-PORT = int(os.environ.get("SIGNALING_PORT", 8085))
+PORT = int(os.environ.get("SIGNALING_PORT") or os.environ.get("PORT") or 8085)
 
-DB_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_DIR = os.environ.get("AKASH_DATA_DIR") or os.environ.get("DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
+os.makedirs(DB_DIR, exist_ok=True)
 CREDITS_DB_FILE = os.path.join(DB_DIR, "credits_db.json")
 MESSAGES_DB_FILE = os.path.join(DB_DIR, "messages_db.json")
 PRESENCE_DB_FILE = os.path.join(DB_DIR, "presence_db.json")
@@ -309,10 +310,15 @@ async def handle_client(reader, writer):
                     except Exception:
                         continue
 
-                    m_type = msg.get("type", "").upper()
+                    m_type = str(msg.get("type", "")).strip().upper()
+
+                    # 0. Heartbeat Ping
+                    if m_type == "PING":
+                        await ws_conn.send_text(json.dumps({"type": "PONG", "timestamp": int(time.time() * 1000)}))
+                        continue
 
                     # 1. Login / Authenticate over WebSocket
-                    if m_type == "LOGIN":
+                    if m_type in ("LOGIN", "LOGIN_ACK"):
                         user_id = msg.get("userId") or msg.get("senderId")
                         if user_id:
                             ws_conn.user_id = user_id
@@ -321,66 +327,91 @@ async def handle_client(reader, writer):
                             update_user_presence(user_id, True)
                             await ws_conn.send_text(json.dumps({"type": "LOGIN_SUCCESS", "userId": user_id, "timestamp": int(time.time() * 1000)}))
 
-                    # 2. WebRTC Call Signaling (OFFER, ANSWER, ICE, REJECT, HANGUP)
-                    elif m_type in ("OFFER", "ANSWER", "ICE_CANDIDATE", "CALL_REJECT", "CALL_HANGUP", "CALL_RINGING"):
-                        target_id = msg.get("targetUserId") or msg.get("receiverId")
-                        if target_id and target_id in connected_sockets:
-                            target_conn = connected_sockets[target_id]
-                            await target_conn.send_text(json.dumps(msg))
-                        elif target_id:
-                            # Recipient offline
-                            await ws_conn.send_text(json.dumps({"type": "CALL_ERROR", "message": "User is currently offline or unreachable."}))
+                    # 2. WebRTC Call Signaling (OFFER, ANSWER, ICE, REJECT, HANGUP — supports uppercase & lowercase aliases)
+                    else:
+                        canonical_signal = {
+                            "CANDIDATE": "ICE_CANDIDATE",
+                            "REJECT": "CALL_REJECT",
+                            "HANGUP": "CALL_HANGUP",
+                            "RINGING": "CALL_RINGING",
+                        }.get(m_type, m_type)
 
-                    # 3. Real-Time Chat Message via WebSocket
-                    elif m_type == "CHAT_MESSAGE":
-                        target_id = msg.get("receiverId")
-                        sender_id = msg.get("senderId")
-                        msg_id = msg.get("id") or f"msg_{int(time.time() * 1000)}"
-                        msg["id"] = msg_id
-                        msg["status"] = "DELIVERED" if target_id in connected_sockets else "SENT"
-                        save_message(msg)
+                        if canonical_signal in ("OFFER", "ANSWER", "ICE_CANDIDATE", "CALL_REJECT", "CALL_HANGUP", "CALL_RINGING"):
+                            target_id = msg.get("targetUserId") or msg.get("receiverId") or msg.get("targetId")
+                            forwarded = dict(msg)
+                            forwarded["type"] = canonical_signal
+                            if user_id and not forwarded.get("callerId"):
+                                forwarded["callerId"] = user_id
+                            if target_id and target_id in connected_sockets:
+                                target_conn = connected_sockets[target_id]
+                                await target_conn.send_text(json.dumps(forwarded))
+                            elif target_id and canonical_signal == "OFFER":
+                                await ws_conn.send_text(json.dumps({"type": "CALL_ERROR", "message": "User is currently offline or unreachable."}))
 
-                        # Deliver immediately to recipient if connected
-                        if target_id and target_id in connected_sockets:
-                            await connected_sockets[target_id].send_text(json.dumps(msg))
+                        # 3. Real-Time Chat Message via WebSocket
+                        elif m_type == "CHAT_MESSAGE":
+                            target_id = (msg.get("receiverId") or msg.get("targetUserId") or msg.get("targetId") or "").strip()
+                            sender_id = (msg.get("senderId") or msg.get("userId") or user_id or "").strip()
+                            if target_id and sender_id:
+                                blocks_db = load_json(BLOCKS_DB_FILE, {})
+                                if sender_id in blocks_db.get(target_id, []) or target_id in blocks_db.get(sender_id, []):
+                                    await ws_conn.send_text(json.dumps({"type": "MESSAGE_ERROR", "code": "BLOCKED", "message": "Message blocked due to privacy settings."}))
+                                    continue
+                                msg_id = msg.get("id") or f"msg_{int(time.time() * 1000)}"
+                                sender_obj = next((u for u in get_registered_users() if u.get("id") == sender_id), None)
+                                msg_record = dict(msg)
+                                msg_record["type"] = "CHAT_MESSAGE"
+                                msg_record["id"] = msg_id
+                                msg_record["senderId"] = sender_id
+                                msg_record["receiverId"] = target_id
+                                msg_record["senderName"] = msg.get("senderName") or (sender_obj or {}).get("name") or sender_id
+                                msg_record["timestampMs"] = int(msg.get("timestampMs") or time.time() * 1000)
+                                msg_record["status"] = "DELIVERED" if target_id in connected_sockets else "SENT"
+                                save_message(msg_record)
 
-                        # Echo back delivery receipt to sender
-                        await ws_conn.send_text(json.dumps({
-                            "type": "MESSAGE_DELIVERED",
-                            "messageId": msg_id,
-                            "receiverId": target_id,
-                            "status": msg["status"]
-                        }))
+                                if target_id in connected_sockets:
+                                    await connected_sockets[target_id].send_text(json.dumps(msg_record))
 
-                    # 4. Typing event
-                    elif m_type == "TYPING":
-                        target_id = msg.get("receiverId")
-                        sender_id = msg.get("senderId")
-                        is_typing = bool(msg.get("isTyping", False))
-                        if is_typing:
-                            typing_status[(sender_id, target_id)] = time.time()
-                        else:
-                            typing_status.pop((sender_id, target_id), None)
-                        if target_id and target_id in connected_sockets:
-                            await connected_sockets[target_id].send_text(json.dumps({
-                                "type": "USER_TYPING",
-                                "senderId": sender_id,
-                                "isTyping": is_typing
-                            }))
+                                await ws_conn.send_text(json.dumps({
+                                    "type": "MESSAGE_DELIVERED",
+                                    "messageId": msg_id,
+                                    "receiverId": target_id,
+                                    "status": msg_record["status"]
+                                }))
 
-                    # 5. Seen / Read Receipt via WebSocket
-                    elif m_type == "SEEN":
-                        sender_id = msg.get("senderId")    # Person whose message was seen
-                        reader_id = msg.get("readerId")    # Person who read the message
-                        message_ids = msg.get("messageIds", [])
-                        mark_messages_as_seen(sender_id, reader_id, message_ids)
-                        if sender_id and sender_id in connected_sockets:
-                            await connected_sockets[sender_id].send_text(json.dumps({
-                                "type": "MESSAGES_SEEN",
-                                "readerId": reader_id,
-                                "messageIds": message_ids,
-                                "timestamp": int(time.time() * 1000)
-                            }))
+                        # 4. Typing event
+                        elif m_type == "TYPING":
+                            target_id = (msg.get("receiverId") or msg.get("targetId") or msg.get("targetUserId") or "").strip()
+                            sender_id = (msg.get("senderId") or msg.get("userId") or user_id or "").strip()
+                            is_typing = bool(msg.get("isTyping", False))
+                            if sender_id and target_id:
+                                if is_typing:
+                                    typing_status[(sender_id, target_id)] = time.time()
+                                else:
+                                    typing_status.pop((sender_id, target_id), None)
+                                if target_id in connected_sockets:
+                                    await connected_sockets[target_id].send_text(json.dumps({
+                                        "type": "USER_TYPING",
+                                        "senderId": sender_id,
+                                        "userId": sender_id,
+                                        "targetId": target_id,
+                                        "isTyping": is_typing
+                                    }))
+
+                        # 5. Seen / Read Receipt via WebSocket
+                        elif m_type == "SEEN":
+                            sender_id = (msg.get("senderId") or msg.get("userId") or "").strip()
+                            reader_id = (msg.get("readerId") or user_id or "").strip()
+                            message_ids = msg.get("messageIds", [])
+                            if sender_id and reader_id:
+                                mark_messages_as_seen(sender_id, reader_id, message_ids)
+                                if sender_id in connected_sockets:
+                                    await connected_sockets[sender_id].send_text(json.dumps({
+                                        "type": "MESSAGES_SEEN",
+                                        "readerId": reader_id,
+                                        "messageIds": message_ids,
+                                        "timestamp": int(time.time() * 1000)
+                                    }))
 
             finally:
                 if user_id and connected_sockets.get(user_id) == ws_conn:
@@ -580,8 +611,12 @@ async def handle_client(reader, writer):
         # 6. User Search API (Creator Search & @Mentions with privacy & block protection)
         if "GET /api/users/search" in req_str:
             query = parse_query_param(req_str, "q").lstrip("@").lower()
-            viewer_id = parse_query_param(req_str, "viewerId")
+            viewer_id = parse_query_param(req_str, "viewerId") or headers.get("x-user-id", "")
             all_users = get_registered_users()
+            viewer_obj = next((u for u in all_users if u.get("id") == viewer_id), None) if viewer_id else None
+            viewer_following = set((viewer_obj or {}).get("followingIds", []))
+            viewer_fans = set((viewer_obj or {}).get("fanIds", []))
+            viewer_friends = set((viewer_obj or {}).get("friendIds", []))
             blocks_db = load_json(BLOCKS_DB_FILE, {})
             privacy_db = load_json(PRIVACY_DB_FILE, {})
             blocked_by_viewer = blocks_db.get(viewer_id, []) if viewer_id else []
@@ -600,6 +635,16 @@ async def handle_client(reader, writer):
                 if not query or query in uname or query in dname:
                     safe_u = platform_engine.sanitize_user(dict(u))
                     safe_u["isPrivateAccount"] = is_private
+                    if viewer_id:
+                        u_fans = set(u.get("fanIds", []))
+                        u_following = set(u.get("followingIds", []))
+                        u_friends = set(u.get("friendIds", []))
+                        is_fan_of_u = (uid in viewer_following) or (viewer_id in u_fans)
+                        u_is_fan_of_viewer = (viewer_id in u_following) or (uid in viewer_fans)
+                        is_friend = (uid in viewer_friends) or (viewer_id in u_friends) or (is_fan_of_u and u_is_fan_of_viewer)
+                        safe_u["isCurrentUserFan"] = is_fan_of_u
+                        safe_u["isFanOfCurrentUser"] = u_is_fan_of_viewer
+                        safe_u["isFriend"] = is_friend
                     if viewer_id != uid:
                         safe_u.pop("phoneNumber", None)
                         raw_links = safe_u.get("socialLinks", {})
@@ -607,6 +652,22 @@ async def handle_client(reader, writer):
                         safe_u["socialLinks"] = filtered_links
                     matches.append(safe_u)
             send_json_response(writer, {"status": "ok", "users": matches})
+            return
+
+        # 6A. Toggle Fan / Mutual Friend Relationship + Notification
+        if early_method == "POST" and early_path == "/api/users/fan":
+            try:
+                body = await read_json_body(reader, headers)
+                uid = platform_engine.extract_verified_user_id(headers, body.get("userId", ""))
+                res = platform_engine.toggle_fan(uid, body)
+                notif = res.get("notification")
+                if notif and notif.get("recipientUserId") in connected_sockets:
+                    ws_payload = dict(notif)
+                    ws_payload["eventType"] = notif.get("type", "FAN_GAINED")
+                    asyncio.create_task(connected_sockets[notif["recipientUserId"]].send_text(json.dumps(ws_payload)))
+                send_json_response(writer, res)
+            except PlatformEngineError as pe:
+                send_json_response(writer, {"status": "error", "code": pe.code, "message": pe.message}, status=pe.status)
             return
 
         # 6B. User Profile Management & Close Friends API
@@ -782,9 +843,13 @@ async def handle_client(reader, writer):
             }
             save_message(msg_record)
 
-            # If recipient connected via WebSocket, deliver immediately
+            # If recipient connected via WebSocket, deliver immediately with explicit event type
             if receiver_id in connected_sockets:
-                asyncio.create_task(connected_sockets[receiver_id].send_text(json.dumps(msg_record)))
+                sender_obj = next((u for u in get_registered_users() if u.get("id") == sender_id), None)
+                ws_msg = dict(msg_record)
+                ws_msg["type"] = "CHAT_MESSAGE"
+                ws_msg["senderName"] = body.get("senderName") or (sender_obj or {}).get("name") or sender_id
+                asyncio.create_task(connected_sockets[receiver_id].send_text(json.dumps(ws_msg)))
 
             send_json_response(writer, {"status": "ok", "message": msg_record})
             return
@@ -801,6 +866,49 @@ async def handle_client(reader, writer):
             ]
             thread.sort(key=lambda x: x.get("timestampMs", 0))
             send_json_response(writer, {"status": "ok", "messages": thread})
+            return
+
+        # 8B. Get User DM Inbox Threads Across All Partners (for Multi-Device Sync)
+        if early_method == "GET" and early_path == "/api/messages/inbox":
+            user_id = parse_query_param(req_str, "userId") or headers.get("x-user-id", "")
+            if not user_id:
+                send_json_response(writer, {"status": "error", "message": "Missing userId"}, status=400)
+                return
+            all_msgs = load_json(MESSAGES_DB_FILE, [])
+            blocks_db = load_json(BLOCKS_DB_FILE, {})
+            users_by_id = {u.get("id"): u for u in get_registered_users() if u.get("id")}
+            blocked_by_user = set(blocks_db.get(user_id, []))
+            grouped = {}
+            for m in all_msgs:
+                sid = m.get("senderId")
+                rid = m.get("receiverId")
+                if sid != user_id and rid != user_id:
+                    continue
+                partner_id = rid if sid == user_id else sid
+                if not partner_id or partner_id in blocked_by_user or user_id in blocks_db.get(partner_id, []):
+                    continue
+                grouped.setdefault(partner_id, []).append(m)
+
+            threads = []
+            for partner_id, msgs in grouped.items():
+                msgs.sort(key=lambda x: x.get("timestampMs", 0))
+                last_m = msgs[-1]
+                unread_cnt = sum(1 for m in msgs if m.get("receiverId") == user_id and m.get("status") != "READ")
+                partner_raw = users_by_id.get(partner_id)
+                partner_safe = platform_engine.sanitize_user(dict(partner_raw)) if partner_raw else None
+                if partner_safe:
+                    partner_safe.pop("phoneNumber", None)
+                threads.append({
+                    "partnerId": partner_id,
+                    "partner": partner_safe,
+                    "lastMessage": last_m.get("text") or ("Shared a post" if last_m.get("sharedPostId") else ("Media" if last_m.get("mediaUrl") else "")),
+                    "lastTimestampMs": last_m.get("timestampMs", 0),
+                    "lastTimestampText": last_m.get("timestampText", ""),
+                    "unreadCount": unread_cnt,
+                    "messages": msgs,
+                })
+            threads.sort(key=lambda t: t.get("lastTimestampMs", 0), reverse=True)
+            send_json_response(writer, {"status": "ok", "threads": threads})
             return
 
         # 9. Mark Messages as Seen / Read (accepts senderId/readerId or user2/user1)
@@ -859,31 +967,34 @@ async def handle_client(reader, writer):
             })
             return
 
-        # 12. Typing Status (Requirement 3E)
+        # 12. Typing Status (Requirement 3E — supports both senderId/receiverId and userId/targetId)
         if "POST /api/presence/typing" in req_str:
             body = await read_json_body(reader, headers)
-            sender_id = body.get("senderId", "").strip()
-            receiver_id = body.get("receiverId", "").strip()
+            sender_id = (body.get("senderId") or body.get("userId") or "").strip()
+            receiver_id = (body.get("receiverId") or body.get("targetId") or "").strip()
             is_typing = bool(body.get("isTyping", False))
-            if is_typing:
-                typing_status[(sender_id, receiver_id)] = time.time()
-            else:
-                typing_status.pop((sender_id, receiver_id), None)
+            if sender_id and receiver_id:
+                if is_typing:
+                    typing_status[(sender_id, receiver_id)] = time.time()
+                else:
+                    typing_status.pop((sender_id, receiver_id), None)
 
-            # If recipient connected via WebSocket, send real-time notification
-            if receiver_id in connected_sockets:
-                asyncio.create_task(connected_sockets[receiver_id].send_text(json.dumps({
-                    "type": "USER_TYPING",
-                    "senderId": sender_id,
-                    "isTyping": is_typing
-                })))
+                # If recipient connected via WebSocket, send real-time notification
+                if receiver_id in connected_sockets:
+                    asyncio.create_task(connected_sockets[receiver_id].send_text(json.dumps({
+                        "type": "USER_TYPING",
+                        "senderId": sender_id,
+                        "userId": sender_id,
+                        "targetId": receiver_id,
+                        "isTyping": is_typing
+                    })))
 
             send_json_response(writer, {"status": "ok"})
             return
 
         if "GET /api/presence/typing" in req_str:
-            sender_id = parse_query_param(req_str, "senderId")
-            receiver_id = parse_query_param(req_str, "receiverId")
+            sender_id = parse_query_param(req_str, "senderId") or parse_query_param(req_str, "userId")
+            receiver_id = parse_query_param(req_str, "receiverId") or parse_query_param(req_str, "targetId")
             t_time = typing_status.get((sender_id, receiver_id), 0)
             # Active typing expires after 4 seconds
             is_typing = (time.time() - t_time) < 4.0

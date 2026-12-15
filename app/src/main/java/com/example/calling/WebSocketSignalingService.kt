@@ -103,6 +103,7 @@ class WebSocketSignalingService(
         ): String {
             val raw = explicitOverride?.trim()?.takeIf { it.isNotBlank() }
                 ?: getPersistedServerUrl(context)
+                ?: (if (context !== activeContext) getPersistedServerUrl(activeContext) else null)
                 ?: (try { com.example.BuildConfig.SIGNALING_SERVER_URL } catch (_: Throwable) { null })
                     ?.trim()?.takeIf { it.isNotBlank() }
                 ?: System.getenv("SIGNALING_SERVER_URL")?.trim()?.takeIf { it.isNotBlank() }

@@ -191,15 +191,23 @@ class MultiDeviceSyncTest {
                     sendJson(exchange, 200, JSONObject().put("status", "ok").put("notes", notes).toString())
                 }
                 "/api/messages/inbox" -> {
-                    val threads = JSONObject().apply {
-                        put("remote_creator_99", JSONArray().apply {
-                            put(JSONObject().apply {
-                                put("id", "dm_remote_1")
-                                put("senderId", "remote_creator_99")
-                                put("receiverId", "user_device_a")
-                                put("text", "Hello from Device B!")
-                                put("timestampText", "Just now")
-                                put("timestampMs", System.currentTimeMillis())
+                    val threads = JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("partnerId", "remote_creator_99")
+                            put("partner", JSONObject().apply {
+                                put("id", "remote_creator_99")
+                                put("username", "remote_riya")
+                                put("name", "Riya Remote")
+                            })
+                            put("messages", JSONArray().apply {
+                                put(JSONObject().apply {
+                                    put("id", "dm_remote_1")
+                                    put("senderId", "remote_creator_99")
+                                    put("receiverId", "user_device_a")
+                                    put("text", "Hello from Device B!")
+                                    put("timestampText", "Just now")
+                                    put("timestampMs", System.currentTimeMillis())
+                                })
                             })
                         })
                     }
@@ -278,45 +286,49 @@ class MultiDeviceSyncTest {
     fun async_auth_and_backend_sync_pull_remote_users_posts_stories_messages_and_fan_toggle() = runBlocking {
         StarPulseRepository.overrideBaseUrl = baseUrl
         val repo = StarPulseRepository()
+        try {
+            kotlinx.coroutines.withTimeout(15_000L) {
+                // 1. Wrong password login returns failure cleanly
+                val badLogin = repo.loginWithUsernameAndPasswordAsync("device_a", "wrongPass", rememberMe = true)
+                assertTrue(badLogin.isFailure)
 
-        // 1. Wrong password login returns failure cleanly
-        val badLogin = repo.loginWithUsernameAndPasswordAsync("device_a", "wrongPass", rememberMe = true)
-        assertTrue(badLogin.isFailure)
+                // 2. Async registration connects to backend and hydrates user + token + synced content
+                val regRes = repo.registerWithUsernameAndPasswordAsync("device_a", "correctPass1", listOf("Technology"))
+                assertTrue("Expected async register to succeed: ${regRes.exceptionOrNull()?.message}", regRes.isSuccess)
+                val me = regRes.getOrThrow()
+                assertEquals("user_device_a", me.id)
+                assertEquals("tok_device_a_abc", me.authToken)
+                assertTrue(recordedPaths.any { it.contains("POST /api/auth/register") })
 
-        // 2. Async registration connects to backend and hydrates user + token + synced content
-        val regRes = repo.registerWithUsernameAndPasswordAsync("device_a", "correctPass1", listOf("Technology"))
-        assertTrue("Expected async register to succeed: ${regRes.exceptionOrNull()?.message}", regRes.isSuccess)
-        val me = regRes.getOrThrow()
-        assertEquals("user_device_a", me.id)
-        assertEquals("tok_device_a_abc", me.authToken)
-        assertTrue(recordedPaths.any { it.contains("POST /api/auth/register") })
+                // 3. Pulled remote creator, post (with resolved relative media URL), story, note, DM inbox, notification
+                assertNotNull(repo.getUserById("remote_creator_99"))
 
-        // 3. Pulled remote creator, post (with resolved relative media URL), story, note, DM inbox, notification
-        assertNotNull(repo.getUserById("remote_creator_99"))
+                val remotePost = repo.posts.value.find { it.id == "remote_post_99" }
+                assertNotNull("Expected remote post to be synced", remotePost)
+                assertEquals(PostType.PHOTO, remotePost!!.type)
+                assertEquals("$baseUrl/uploads/photo_b.jpg", remotePost.mediaUri)
 
-        val remotePost = repo.posts.value.find { it.id == "remote_post_99" }
-        assertNotNull("Expected remote post to be synced", remotePost)
-        assertEquals(PostType.PHOTO, remotePost!!.type)
-        assertEquals("$baseUrl/uploads/photo_b.jpg", remotePost.mediaUri)
+                val remoteStory = repo.stories.value.find { it.id == "remote_story_99" }
+                assertNotNull("Expected remote story to be synced", remoteStory)
+                assertEquals("$baseUrl/uploads/story_b.jpg", remoteStory!!.mediaUri)
 
-        val remoteStory = repo.stories.value.find { it.id == "remote_story_99" }
-        assertNotNull("Expected remote story to be synced", remoteStory)
-        assertEquals("$baseUrl/uploads/story_b.jpg", remoteStory!!.mediaUri)
+                assertTrue(repo.socialNotes.value.any { it.id == "remote_note_99" })
+                val dmThread = repo.activeChatMessages.value["remote_creator_99"]
+                assertNotNull("Expected synced DM inbox thread", dmThread)
+                assertEquals("Hello from Device B!", dmThread!!.first().text)
+                assertTrue(repo.notifications.value.any { it.id == "notif_remote_1" })
 
-        assertTrue(repo.socialNotes.value.any { it.id == "remote_note_99" })
-        val dmThread = repo.activeChatMessages.value["remote_creator_99"]
-        assertNotNull("Expected synced DM inbox thread", dmThread)
-        assertEquals("Hello from Device B!", dmThread!!.first().text)
-        assertTrue(repo.notifications.value.any { it.id == "notif_remote_1" })
-
-        // 4. Fan toggle triggers /api/users/fan on backend
-        repo.toggleFan("remote_creator_99")
-        // Give coroutineScope IO call a brief moment to complete
-        val deadline = System.currentTimeMillis() + 3000L
-        while (!fanToggledUserIds.contains("remote_creator_99") && System.currentTimeMillis() < deadline) {
-            kotlinx.coroutines.delay(40)
+                // 4. Fan toggle triggers /api/users/fan on backend
+                repo.toggleFan("remote_creator_99")
+                val deadline = System.currentTimeMillis() + 3000L
+                while (!fanToggledUserIds.contains("remote_creator_99") && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(40)
+                }
+                assertTrue("Expected POST /api/users/fan call", fanToggledUserIds.contains("remote_creator_99"))
+            }
+        } finally {
+            repo.signalingService.disconnect()
         }
-        assertTrue("Expected POST /api/users/fan call", fanToggledUserIds.contains("remote_creator_99"))
     }
 
     private fun readRequestBody(exchange: HttpExchange): String {

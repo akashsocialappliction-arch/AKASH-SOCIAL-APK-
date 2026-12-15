@@ -6293,13 +6293,11 @@ class StarPulseRepository(contextParam: Context? = null) {
                         prefs?.edit()?.putString("account_credentials_json", credsObj.toString())?.commit()
                     } catch (_: Exception) {}
 
-                    withContext(Dispatchers.Main) {
-                        applyAuthenticatedUserSession(parsedUser, rememberMe = true, cleanUsername = cleanUsername)
-                        context?.let { ctx ->
-                            try {
-                                com.example.credits.UserCreditsManager.getInstance(ctx).initAccountBonus(parsedUser.id, isPremium = parsedUser.vipStarActive)
-                            } catch (_: Exception) {}
-                        }
+                    applyAuthenticatedUserSession(parsedUser, rememberMe = true, cleanUsername = cleanUsername)
+                    context?.let { ctx ->
+                        try {
+                            com.example.credits.UserCreditsManager.getInstance(ctx).initAccountBonus(parsedUser.id, isPremium = parsedUser.vipStarActive)
+                        } catch (_: Exception) {}
                     }
                     connectSignalingIfSignedIn(forceReconnect = true)
                     syncFromBackendAsync()
@@ -6371,9 +6369,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                         prefs?.edit()?.putString("account_credentials_json", credsObj.toString())?.commit()
                     } catch (_: Exception) {}
 
-                    withContext(Dispatchers.Main) {
-                        applyAuthenticatedUserSession(parsedUser, rememberMe = rememberMe, cleanUsername = cleanUsername)
-                    }
+                    applyAuthenticatedUserSession(parsedUser, rememberMe = rememberMe, cleanUsername = cleanUsername)
                     connectSignalingIfSignedIn(forceReconnect = true)
                     syncFromBackendAsync()
                     Result.success(_currentUser.value)
@@ -6386,9 +6382,7 @@ class StarPulseRepository(contextParam: Context? = null) {
                 val cachedHash = _accountCredentials[cleanUsername]
                     ?: if (credsObj.has(cleanUsername)) credsObj.getString(cleanUsername) else null
                 if (cachedHash != null && verifyPasswordHash(password, cachedHash)) {
-                    withContext(Dispatchers.Main) {
-                        loginWithUsernameAndPassword(username, password, rememberMe)
-                    }
+                    loginWithUsernameAndPassword(username, password, rememberMe)
                 } else {
                     Result.failure(
                         Exception(
